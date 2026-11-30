@@ -1,5 +1,7 @@
 # EXT2 source consolidation — 6 November 2026
 
+> **Historical consolidation record (6 November 2026).** The kernel and EFI adapter build descriptions below are retained as source provenance, not the current delivery architecture. Production is the independent Common V2 shared object; current masks and package scope are documented in [README](README.md).
+
 The independent `Filesystem-EXT2` repository owns the portable EXT2 core, shared-object adapter, Linux VFS driver sources, EFI reader sources, and Windows driver adapter sources.
 
 ## Reconciliation
