@@ -10,7 +10,7 @@ Superblock and group descriptors locate inode and block allocation bitmaps and i
 
 ## 3. Common V2 implementation and capabilities
 
-Hosted Common V2 declares probe, mount, stat, read, write, CREATE and format. The latest ABI qualification explicitly requires CREATE. Native formatting and allocation are guarded by host access. The canonical entry point is `infiltrator_filesystem_api_v2`. Consumers must negotiate the actual profile and operation masks and use bounded, partition-relative host I/O. A source-level callback does not by itself establish that every format variant or host profile is qualified.
+The hosted Common V2 descriptor exposes probe, mount/unmount, stat, directory listing, read, write and create; volume query, sync, label read and native format; mode retrieval; allocation mapping; and extent mapping plus relocation plan, execute, verify and recovery. The freestanding read-only build excludes hosted mutation and relocation. These are declared operations, not a claim of complete EXT2 mutation or recovery across all media; the native engine's per-operation feature and integrity restrictions apply. The canonical entry point is `infiltrator_filesystem_api_v2`. Consumers must negotiate the actual profile and operation masks and use bounded, partition-relative host I/O. A source-level callback does not by itself establish that every format variant or host profile is qualified.
 
 ## 4. Integrity, mutation, allocation and recovery
 
