@@ -1,5 +1,7 @@
 # Canonical EXT2 firmware-facing reader
 
+> **Historical firmware reader.** This standalone source record is not the installed provider or current firmware ABI. BOOT consumes the freestanding profile of the canonical Common V2 carrier; consult the [provider README](../../../../README.md) for current scope.
+
 The portable `reader.c` uses the *same* EXT2 volume, inode, directory and
 file-mapping implementation as Filesystems' Linux and Windows integrations.
 It accepts a bounded, read-only block-device callback and supports ordinary
