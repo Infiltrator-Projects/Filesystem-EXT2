@@ -2672,6 +2672,28 @@ static const IfsFsMetadataOpsV2 metadata_group={
     ,.set=metadata_set
 #endif
 };
+#if !defined(IFS_EXT2_FIRMWARE_BUILD)
+static int ext2_format_profile(IfsFsFormatProfileV2 *profile)
+{
+    if(!profile || profile->structure_bytes<sizeof(*profile))
+        return IFS_FS_INVALID;
+    *profile=(IfsFsFormatProfileV2){
+        .structure_bytes=sizeof(*profile),
+        .flags=IFS_FS_FORMAT_ACCEPTS_LABEL|IFS_FS_FORMAT_REQUIRE_CHECK,
+        .format_variant=2u,.probe_variant=2u,
+        .exact_block_bytes=FMT_BLOCK,.layout=IFS_FS_LAYOUT_MULTI_EXTENT,
+        .minimum_bytes=UINT64_C(4096)*FMT_BLOCK,
+        .recommended_bytes=UINT64_C(1024)*1024u*1024u,
+        .maximum_bytes=UINT64_C(128)*FMT_BPG*FMT_BLOCK
+    };
+    return IFS_FS_OK;
+}
+static const IfsFsFormatProfileOpsV2 format_profile_group={
+    .header={IFS_FS_GROUP_ABI_V2,sizeof(IfsFsFormatProfileOpsV2),
+             IFS_FS_GROUP_FORMAT_PROFILE,0u,IFS_FS_FORMAT_PROFILE_DEFAULT},
+    .get_default=ext2_format_profile
+};
+#endif
 
 static const IfsFsGroupHeaderV2 *query_group(uint32_t group,
                                               uint32_t minimum,
@@ -2684,6 +2706,7 @@ static const IfsFsGroupHeaderV2 *query_group(uint32_t group,
     if (group == IFS_FS_GROUP_DEFRAG) return &defrag_group.header;
 #if !defined(IFS_EXT2_FIRMWARE_BUILD)
     if (group == IFS_FS_GROUP_ALLOCATION) return &allocation_group.header;
+    if (group == IFS_FS_GROUP_FORMAT_PROFILE) return &format_profile_group.header;
 #endif
     if (group == IFS_FS_GROUP_METADATA) return &metadata_group.header;
     return NULL;
@@ -2702,6 +2725,7 @@ static const IfsFsModuleApiV2 common_v2 = {
                   IFS_FS_GROUP_BIT(IFS_FS_GROUP_DEFRAG) |
 #if !defined(IFS_EXT2_FIRMWARE_BUILD)
                   IFS_FS_GROUP_BIT(IFS_FS_GROUP_ALLOCATION) |
+                  IFS_FS_GROUP_BIT(IFS_FS_GROUP_FORMAT_PROFILE) |
 #endif
                   IFS_FS_GROUP_BIT(IFS_FS_GROUP_METADATA),
     .query_group = query_group
