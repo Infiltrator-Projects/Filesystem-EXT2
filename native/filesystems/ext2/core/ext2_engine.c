@@ -374,6 +374,7 @@ IfsExt2Status ifs_ext2_read_inode(
     inode->modification_time = ifs_ext2_engine_load_le32(raw + 0x10U);
     inode->gid = ifs_ext2_engine_load_le16(raw + 0x18U);
     inode->links_count = ifs_ext2_engine_load_le16(raw + 0x1AU);
+    inode->sectors_512 = ifs_ext2_engine_load_le32(raw + 0x1CU);
     inode->flags = ifs_ext2_engine_load_le32(raw + 0x20U);
     copy_bytes(inode->block_map, raw + 0x28U, sizeof(inode->block_map));
     inode->generation = ifs_ext2_engine_load_le32(raw + 0x64U);

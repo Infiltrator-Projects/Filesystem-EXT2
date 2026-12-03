@@ -1697,6 +1697,21 @@ static int reloc_inode(RelocScan *s,const IfsExt2Inode *inode,RelocFile *file)
     /* No external attribute block or fragment address is part of this
      * qualified allocation profile. Preserve every other inode byte. */
     if(alloc_u32(raw+104u) || alloc_u32(raw+112u))return IFS_FS_UNSUPPORTED;
+    const IfsExt2NodeType type=ifs_ext2_inode_type(inode);
+    if(type==IFS_EXT2_NODE_SYMLINK && inode->sectors_512==0u){
+        if(inode->size>60u || alloc_u32(raw+28u))return IFS_FS_CORRUPT;
+        if(file){
+            unsigned length=0u;file->inode=n;file->size=inode->size;file->blocks=0u;
+            EVP_MD_CTX *fast=EVP_MD_CTX_new();
+            if(!fast || EVP_DigestInit_ex(fast,EVP_sha256(),NULL)!=1 ||
+               EVP_DigestUpdate(fast,raw+40u,(size_t)inode->size)!=1 ||
+               EVP_DigestFinal_ex(fast,file->digest,&length)!=1 || length!=32u){
+                EVP_MD_CTX_free(fast);return IFS_FS_IO_ERROR;
+            }
+            EVP_MD_CTX_free(fast);
+        }
+        return IFS_FS_OK;
+    }
     uint64_t left=(inode->size+ALLOC_BS-1u)/ALLOC_BS;
     uint32_t count=0;
     EVP_MD_CTX *md=file?EVP_MD_CTX_new():NULL;
@@ -1746,8 +1761,10 @@ static int reloc_dirent(void *opaque,ifs_ext2_u32 number,IfsExt2NodeType type,
     if(s->rc!=IFS_FS_OK)return 1;
     const IfsExt2NodeType actual=ifs_ext2_inode_type(&inode);
     if((type!=IFS_EXT2_NODE_UNKNOWN && type!=actual) ||
-       (actual!=IFS_EXT2_NODE_REGULAR && actual!=IFS_EXT2_NODE_DIRECTORY) ||
-       (actual==IFS_EXT2_NODE_REGULAR && inode.links_count!=1u)) {
+       (actual!=IFS_EXT2_NODE_REGULAR && actual!=IFS_EXT2_NODE_DIRECTORY &&
+        actual!=IFS_EXT2_NODE_SYMLINK) ||
+       ((actual==IFS_EXT2_NODE_REGULAR || actual==IFS_EXT2_NODE_SYMLINK) &&
+        inode.links_count!=1u)) {
         s->rc=IFS_FS_UNSUPPORTED;return 1;
     }
     /* Claim the full directory chain just like a file; directory bytes
@@ -2659,17 +2676,95 @@ release:
 done:
     unscratch(v,work);return v2_leave_operation(rc);
 }
+static int metadata_symlink(void *volume,const char *path,const char *target)
+{
+    if(!v2_enter_operation())return IFS_FS_BUSY;
+    CommonVolume *v=session_lookup(volume);int rc=alloc_profile(v);
+    if(rc!=IFS_FS_OK || !path || !target){
+        if(rc==IFS_FS_OK)rc=IFS_FS_INVALID;
+        return v2_leave_operation(rc);
+    }
+    if(v->reloc_plan)return v2_leave_operation(IFS_FS_BUSY);
+    size_t target_bytes=strnlen(target,ALLOC_BS);
+    if(!target_bytes || target_bytes>=ALLOC_BS)
+        return v2_leave_operation(IFS_FS_INVALID);
+    void *work=scratch(v);if(!work)return v2_leave_operation(IFS_FS_NO_MEMORY);
+    IfsExt2Inode parent,found;const char *name=NULL;uint32_t length=0u;
+    rc=alloc_parent(v,path,&parent,&name,&length,work);if(rc!=IFS_FS_OK)goto done;
+    if(parent.flags || !parent.size || parent.size%ALLOC_BS ||
+       parent.size>UINT32_MAX){rc=IFS_FS_UNSUPPORTED;goto done;}
+    IfsExt2Status st=engine()->lookup(&v->media,parent.number,name,length,
+                                      &found,work,ALLOC_BS);
+    if(st==IFS_EXT2_OK){rc=IFS_FS_EXISTS;goto done;}
+    if(st!=IFS_EXT2_ERROR_NOT_FOUND){rc=status(st);goto done;}
+    AllocTxn t={.v=v,.hint=v->allocation_hint};
+    AllocPatch *pp,*ip;uint8_t *praw,*raw;uint32_t inode=0u;
+    rc=alloc_inode(&t,parent.number,&pp,&praw);if(rc!=IFS_FS_OK)goto release;
+    rc=alloc_new(&t,1,&inode);if(rc!=IFS_FS_OK)goto release;
+    rc=alloc_inode(&t,inode,&ip,&raw);if(rc!=IFS_FS_OK)goto release;
+    memset(raw,0,256u);alloc_p16(raw,0120777u);alloc_p16(raw+26u,1u);
+    alloc_p32(raw+4u,(uint32_t)target_bytes);
+    uint32_t now=0u;
+    if(v->host.realtime_ns){
+        uint64_t seconds=v->host.realtime_ns(v->host.context)/UINT64_C(1000000000);
+        if(seconds<=UINT32_MAX)now=(uint32_t)seconds;
+    }
+    alloc_p32(raw+8u,now);alloc_p32(raw+12u,now);alloc_p32(raw+16u,now);
+    if(target_bytes<=60u)memcpy(raw+40u,target,target_bytes);
+    else{
+        AllocPatch *data=NULL;rc=alloc_data(&t,ip,raw,0u,&data);
+        if(rc!=IFS_FS_OK)goto release;
+        memcpy(data->after,target,target_bytes);data->dirty=1;
+    }
+    ip->dirty=1;
+    rc=rename_insert_entry(&t,pp,praw,(uint32_t)parent.size,inode,7u,
+                           name,length);
+    if(rc==IFS_FS_OK)rc=alloc_commit(&t);
+release:
+    alloc_release(&t);
+done:
+    unscratch(v,work);return v2_leave_operation(rc);
+}
+static int metadata_readlink(void *volume,const char *path,char *target,
+                             uint32_t capacity,uint32_t *bytes)
+{
+    if(bytes)*bytes=0u;
+    if(!v2_enter_operation())return IFS_FS_BUSY;
+    CommonVolume *v=session_lookup(volume);
+    if(!valid(v) || !path || !target || !bytes)
+        return v2_leave_operation(IFS_FS_INVALID);
+    void *work=scratch(v);if(!work)return v2_leave_operation(IFS_FS_NO_MEMORY);
+    IfsExt2Inode inode;int rc=resolve(v,path,&inode,NULL,NULL,work);
+    if(rc!=IFS_FS_OK)goto done;
+    if(ifs_ext2_inode_type(&inode)!=IFS_EXT2_NODE_SYMLINK ||
+       inode.size>UINT32_MAX){rc=IFS_FS_INVALID;goto done;}
+    if(capacity<inode.size){rc=IFS_FS_NO_SPACE;goto done;}
+    if(inode.sectors_512==0u && inode.size<=sizeof(inode.block_map))
+        memcpy(target,inode.block_map,(size_t)inode.size);
+    else{
+        ifs_ext2_u32 read=0u;
+        IfsExt2Status st=ifs_ext2_read_file(&v->media.fs,&inode,0u,target,
+                              (uint32_t)inode.size,work,ALLOC_BS,&read);
+        if(st!=IFS_EXT2_OK || read!=inode.size){
+            rc=st==IFS_EXT2_OK?IFS_FS_IO_ERROR:status(st);goto done;
+        }
+    }
+    *bytes=(uint32_t)inode.size;rc=IFS_FS_OK;
+done:
+    unscratch(v,work);return v2_leave_operation(rc);
+}
 #endif
 static const IfsFsMetadataOpsV2 metadata_group={
     .header={IFS_FS_GROUP_ABI_V2,sizeof(metadata_group),
              IFS_FS_GROUP_METADATA,0u,IFS_FS_META_GET_TIMES|IFS_FS_META_GET_MODE
 #if !defined(IFS_EXT2_FIRMWARE_BUILD)
-             |IFS_FS_META_SET_TIMES|IFS_FS_META_SET_MODE
+             |IFS_FS_META_SET_TIMES|IFS_FS_META_SET_MODE|
+              IFS_FS_META_SYMLINK|IFS_FS_META_READLINK
 #endif
              },
     .get=metadata_get
 #if !defined(IFS_EXT2_FIRMWARE_BUILD)
-    ,.set=metadata_set
+    ,.set=metadata_set,.symlink=metadata_symlink,.readlink=metadata_readlink
 #endif
 };
 #if !defined(IFS_EXT2_FIRMWARE_BUILD)

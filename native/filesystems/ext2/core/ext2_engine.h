@@ -72,6 +72,7 @@ typedef struct IfsExt2Inode {
     ifs_ext2_u32 uid;
     ifs_ext2_u32 gid;
     ifs_ext2_u32 flags;
+    ifs_ext2_u32 sectors_512;
     ifs_ext2_u32 generation;
     ifs_ext2_u64 size;
     ifs_ext2_u64 access_time;
