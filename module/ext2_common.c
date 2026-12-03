@@ -581,7 +581,7 @@ typedef struct {
     CommonVolume *v;
     AllocPatch patches[ALLOC_PATCHES];
     unsigned count;
-    uint32_t blocks,inodes,hint;
+    uint32_t blocks,inodes,freed_blocks,freed_inodes,hint;
 } AllocTxn;
 static int native_reloc_state(AllocTxn *t,uint16_t state);
 static int native_reloc_gdt(CommonVolume *v,const uint8_t gdt[ALLOC_BS]);
@@ -665,7 +665,7 @@ static int alloc_commit(AllocTxn *t)
     /* Allocation maps and counters precede all newly reachable inode and
      * directory pointers.  An interruption here can leak ownership, which
      * native recovery reconstructs, but cannot expose unallocated data. */
-    for(unsigned i=0u;rc==IFS_FS_OK && i<t->count;++i){
+    for(unsigned i=0u;rc==IFS_FS_OK && (t->blocks || t->inodes) && i<t->count;++i){
         AllocPatch *p=&t->patches[i];
         if(!p->dirty || (p->number>1u && p->number%32768u!=2u &&
                          p->number%32768u!=3u))continue;
@@ -679,9 +679,23 @@ static int alloc_commit(AllocTxn *t)
     for(unsigned i=0u;rc==IFS_FS_OK && i<t->count;++i){
         AllocPatch *p=&t->patches[i];
         if(!p->dirty || native_reloc_transition(t,p->number,0,1) ||
+           native_reloc_transition(t,p->number,1,0) ||
            p->number<=1u || p->number%32768u==2u ||
            p->number%32768u==3u)continue;
         rc=ifs_fs_host_write_bytes_v2(h,(uint64_t)p->number*ALLOC_BS,p->after,ALLOC_BS);
+    }
+    if(rc==IFS_FS_OK && h->flush(h->context)!=0)rc=IFS_FS_IO_ERROR;
+    /* Once no inode or directory pointer can reach released storage, publish
+     * the deallocation maps and their counters. */
+    for(unsigned i=0u;rc==IFS_FS_OK && (t->freed_blocks || t->freed_inodes) &&
+                         i<t->count;++i){
+        AllocPatch *p=&t->patches[i];
+        if(!p->dirty || (p->number>1u && p->number%32768u!=2u &&
+                         p->number%32768u!=3u))continue;
+        rc=ifs_fs_host_write_bytes_v2(h,(uint64_t)p->number*ALLOC_BS,p->after,ALLOC_BS);
+        if(rc!=IFS_FS_OK)break;
+        if(p->number==1u)rc=native_reloc_gdt(v,p->after);
+        if(p->number==0u)rc=native_reloc_super(v,p->after);
     }
     if(rc==IFS_FS_OK && h->flush(h->context)!=0)rc=IFS_FS_IO_ERROR;
     if(rc==IFS_FS_OK)rc=native_reloc_state(t,1u);
@@ -703,9 +717,11 @@ static int alloc_commit(AllocTxn *t)
         if(bad)v->mutation_fault=1;
         return rc;
     }
-    v->media.fs.free_blocks-=t->blocks;
-    v->media.fs.super.free_blocks_count-=t->blocks;
-    v->media.fs.super.free_inodes_count-=t->inodes;
+    v->media.fs.free_blocks=v->media.fs.free_blocks-t->blocks+t->freed_blocks;
+    v->media.fs.super.free_blocks_count=
+        v->media.fs.super.free_blocks_count-t->blocks+t->freed_blocks;
+    v->media.fs.super.free_inodes_count=
+        v->media.fs.super.free_inodes_count-t->inodes+t->freed_inodes;
     v->allocation_hint=t->hint;
     return IFS_FS_OK;
 }
@@ -921,6 +937,48 @@ static int alloc_checked(AllocTxn *t,uint32_t n,AllocPatch **out)
     if(!(map->after[k/8u]&(1u<<(k%8u))))return IFS_FS_CORRUPT;
     return alloc_patch(t,n,out);
 }
+static int alloc_free_block(AllocTxn *t,uint32_t n)
+{
+    const IfsExt2Volume *f=&t->v->media.fs;
+    if(n>=f->total_blocks || n%32768u<68u)return IFS_FS_CORRUPT;
+    AllocPatch *gd,*map,*sb;uint8_t *d;uint32_t span;
+    int rc=alloc_group(t,n/32768u,&gd,&d,&span);if(rc!=IFS_FS_OK)return rc;
+    const uint32_t k=n%32768u;
+    if(k>=span)return IFS_FS_CORRUPT;
+    rc=alloc_patch(t,alloc_u32(d),&map);if(rc!=IFS_FS_OK)return rc;
+    const uint8_t mask=(uint8_t)(1u<<(k%8u));
+    if(!(map->after[k/8u]&mask) || alloc_u16(d+12u)>=span-68u)
+        return IFS_FS_CORRUPT;
+    rc=alloc_patch(t,0u,&sb);if(rc!=IFS_FS_OK)return rc;
+    uint32_t total=alloc_u32(sb->after+1024u+12u);
+    if(total>=f->total_blocks)return IFS_FS_CORRUPT;
+    map->after[k/8u]&=(uint8_t)~mask;map->dirty=1;
+    alloc_p16(d+12u,alloc_u16(d+12u)+1u);gd->dirty=1;
+    alloc_p32(sb->after+1024u+12u,total+1u);sb->dirty=1;
+    ++t->freed_blocks;return IFS_FS_OK;
+}
+static int alloc_free_inode(AllocTxn *t,uint32_t n,int directory)
+{
+    if(n<11u || n>t->v->media.fs.total_inodes)return IFS_FS_CORRUPT;
+    const uint32_t g=(n-1u)/1024u,k=(n-1u)%1024u;
+    AllocPatch *gd,*map,*sb;uint8_t *d;uint32_t span;
+    int rc=alloc_group(t,g,&gd,&d,&span);if(rc!=IFS_FS_OK)return rc;
+    rc=alloc_patch(t,alloc_u32(d+4u),&map);if(rc!=IFS_FS_OK)return rc;
+    const uint8_t mask=(uint8_t)(1u<<(k%8u));
+    if(!(map->after[k/8u]&mask) || alloc_u16(d+14u)>=1024u)
+        return IFS_FS_CORRUPT;
+    uint32_t dirs=alloc_u16(d+16u);
+    if(directory && !dirs)return IFS_FS_CORRUPT;
+    rc=alloc_patch(t,0u,&sb);if(rc!=IFS_FS_OK)return rc;
+    uint32_t total=alloc_u32(sb->after+1024u+16u);
+    if(total>=t->v->media.fs.total_inodes)return IFS_FS_CORRUPT;
+    map->after[k/8u]&=(uint8_t)~mask;map->dirty=1;
+    alloc_p16(d+14u,alloc_u16(d+14u)+1u);
+    if(directory)alloc_p16(d+16u,dirs-1u);
+    gd->dirty=1;
+    alloc_p32(sb->after+1024u+16u,total+1u);sb->dirty=1;
+    ++t->freed_inodes;return IFS_FS_OK;
+}
 /* Allocate through the canonical direct/single/double/triple path.
  * i_blocks counts both data and indirect sectors, not logical length. */
 static int alloc_data(AllocTxn *t,AllocPatch *ip,uint8_t *raw,
@@ -945,6 +1003,67 @@ static int alloc_data(AllocTxn *t,AllocPatch *ip,uint8_t *raw,
         owner=block;ptr=block->after+4u*path.offsets[level+1u];
     }
     return IFS_FS_CORRUPT;
+}
+static int alloc_release_logical(AllocTxn *t,AllocPatch *ip,uint8_t *raw,
+                                 uint32_t logical)
+{
+    IfsExt2BlockPath path;
+    if(ifs_ext2_block_to_path(ALLOC_BS,logical,&path)!=IFS_EXT2_OK ||
+       !path.depth || path.depth>4u)return IFS_FS_UNSUPPORTED;
+    AllocPatch *owners[4]={0},*blocks[4]={0};
+    uint8_t *pointers[4]={0};uint32_t numbers[4]={0};
+    AllocPatch *owner=ip;uint8_t *ptr=raw+40u+4u*path.offsets[0];
+    for(unsigned level=0u;level<path.depth;++level){
+        const uint32_t n=alloc_u32(ptr);
+        if(!n)return IFS_FS_OK; /* sparse file hole */
+        owners[level]=owner;pointers[level]=ptr;numbers[level]=n;
+        int rc=alloc_checked(t,n,&blocks[level]);if(rc!=IFS_FS_OK)return rc;
+        if(level+1u<path.depth){
+            owner=blocks[level];ptr=owner->after+4u*path.offsets[level+1u];
+        }
+    }
+    alloc_p32(pointers[path.depth-1u],0u);owners[path.depth-1u]->dirty=1;
+    int rc=alloc_free_block(t,numbers[path.depth-1u]);if(rc!=IFS_FS_OK)return rc;
+    uint32_t sectors=alloc_u32(raw+28u);
+    if(sectors<8u)return IFS_FS_CORRUPT;
+    sectors-=8u;alloc_p32(raw+28u,sectors);ip->dirty=1;
+    for(int level=(int)path.depth-2;level>=0;--level){
+        int empty=1;
+        for(uint32_t i=0u;i<ALLOC_BS;i+=4u)
+            if(alloc_u32(blocks[level]->after+i)){empty=0;break;}
+        if(!empty)break;
+        alloc_p32(pointers[level],0u);owners[level]->dirty=1;
+        rc=alloc_free_block(t,numbers[level]);if(rc!=IFS_FS_OK)return rc;
+        if(sectors<8u)return IFS_FS_CORRUPT;
+        sectors-=8u;alloc_p32(raw+28u,sectors);ip->dirty=1;
+    }
+    return IFS_FS_OK;
+}
+static int alloc_shrink_inode(CommonVolume *v,uint32_t number,uint32_t minimum)
+{
+    for(;;){
+        AllocTxn t={.v=v,.hint=v->allocation_hint};
+        AllocPatch *ip;uint8_t *raw;
+        int rc=alloc_inode(&t,number,&ip,&raw);if(rc!=IFS_FS_OK){alloc_release(&t);return rc;}
+        if(alloc_u32(raw+104u) || alloc_u32(raw+108u) || alloc_u32(raw+112u)){
+            alloc_release(&t);return IFS_FS_UNSUPPORTED;
+        }
+        uint32_t size=alloc_u32(raw+4u);
+        if(size<=minimum){alloc_release(&t);return size==minimum?IFS_FS_OK:IFS_FS_CORRUPT;}
+        uint32_t blocks=(size+ALLOC_BS-1u)/ALLOC_BS;
+        uint32_t floor=(minimum+ALLOC_BS-1u)/ALLOC_BS;
+        uint32_t take=blocks-floor;if(take>16u)take=16u;
+        for(uint32_t i=0u;i<take;++i){
+            rc=alloc_release_logical(&t,ip,raw,blocks-1u-i);
+            if(rc!=IFS_FS_OK)break;
+        }
+        if(rc==IFS_FS_OK){
+            uint32_t left=blocks-take;
+            alloc_p32(raw+4u,left==floor?minimum:left*ALLOC_BS);ip->dirty=1;
+            rc=alloc_commit(&t);
+        }
+        alloc_release(&t);if(rc!=IFS_FS_OK)return rc;
+    }
 }
 static int alloc_parent(CommonVolume *v,const char *path,IfsExt2Inode *parent,
                         const char **name,uint32_t *name_bytes,void *work)
@@ -1058,10 +1177,119 @@ release:
 done:
     unscratch(v,work);return rc;
 }
+typedef struct {
+    uint32_t self,parent,dot,dotdot,other;
+    int bad;
+} RemoveDirectoryScan;
+static int remove_directory_entry(void *opaque,ifs_ext2_u32 number,
+                                  IfsExt2NodeType type,const char *name,
+                                  ifs_ext2_u8 bytes)
+{
+    RemoveDirectoryScan *s=opaque;(void)type;
+    if(bytes==1u && name[0]=='.'){
+        if(number!=s->self || s->dot++)s->bad=1;
+    }else if(bytes==2u && name[0]=='.' && name[1]=='.'){
+        if(number!=s->parent || s->dotdot++)s->bad=1;
+    }else ++s->other;
+    return s->bad || s->other;
+}
+static int alloc_remove(void *volume,const char *path)
+{
+    CommonVolume *v=session_lookup(volume);
+    int rc=alloc_profile(v);if(rc!=IFS_FS_OK)return rc;
+    if(v->reloc_plan)return IFS_FS_BUSY;
+    void *work=scratch(v);if(!work)return IFS_FS_NO_MEMORY;
+    IfsExt2Inode parent,target;const char *name=NULL;uint32_t len=0u;
+    rc=alloc_parent(v,path,&parent,&name,&len,work);if(rc!=IFS_FS_OK)goto done;
+    if(parent.flags || !parent.size || parent.size%ALLOC_BS ||
+       parent.size>UINT32_MAX){rc=IFS_FS_UNSUPPORTED;goto done;}
+    IfsExt2Status lookup=engine()->lookup(&v->media,parent.number,name,len,
+                                          &target,work,ALLOC_BS);
+    if(lookup!=IFS_EXT2_OK){rc=status(lookup);goto done;}
+    const IfsExt2NodeType kind=ifs_ext2_inode_type(&target);
+    const int directory=kind==IFS_EXT2_NODE_DIRECTORY;
+    if((kind!=IFS_EXT2_NODE_REGULAR && !directory) || target.flags ||
+       target.size>UINT32_MAX || target.number<11u){rc=IFS_FS_UNSUPPORTED;goto done;}
+    if((directory && target.links_count!=2u) ||
+       (!directory && target.links_count!=1u)){rc=IFS_FS_UNSUPPORTED;goto done;}
+    if(directory){
+        RemoveDirectoryScan scan={.self=target.number,.parent=parent.number};
+        IfsExt2Status st=ifs_ext2_iterate_directory(&v->media.fs,&target,
+                              remove_directory_entry,&scan,work,ALLOC_BS);
+        if(scan.bad || scan.dot!=1u || scan.dotdot!=1u){rc=IFS_FS_CORRUPT;goto done;}
+        if(scan.other){rc=IFS_FS_BUSY;goto done;}
+        if(st!=IFS_EXT2_OK){rc=status(st);goto done;}
+    }
+    rc=alloc_shrink_inode(v,target.number,directory?ALLOC_BS:0u);
+    if(rc!=IFS_FS_OK)goto done;
+    /* Re-read after any bounded shrink commits before the final unlink. */
+    lookup=engine()->lookup(&v->media,parent.number,name,len,&target,work,ALLOC_BS);
+    if(lookup!=IFS_EXT2_OK){rc=status(lookup);goto done;}
+    AllocTxn t={.v=v,.hint=v->allocation_hint};
+    AllocPatch *pp,*tp,*dp=NULL;uint8_t *pr,*tr;
+    rc=alloc_inode(&t,parent.number,&pp,&pr);if(rc!=IFS_FS_OK)goto release;
+    rc=alloc_inode(&t,target.number,&tp,&tr);if(rc!=IFS_FS_OK)goto release;
+    int found=0;
+    for(uint32_t logical=0u;logical<parent.size/ALLOC_BS && !found;++logical){
+        uint64_t physical=0u;int hole=0;
+        rc=status(ifs_ext2_map_file_block(&v->media.fs,&parent,logical,
+                                          &physical,&hole,work,ALLOC_BS));
+        if(rc!=IFS_FS_OK || hole || physical>UINT32_MAX){
+            if(rc==IFS_FS_OK)rc=IFS_FS_CORRUPT;
+            goto release;
+        }
+        rc=alloc_checked(&t,(uint32_t)physical,&dp);if(rc!=IFS_FS_OK)goto release;
+        uint32_t previous=UINT32_MAX;
+        for(uint32_t pos=0u;pos<ALLOC_BS;){
+            uint8_t *d=dp->after+pos;
+            uint32_t ino=alloc_u32(d),rec=alloc_u16(d+4u),bytes=d[6];
+            if(ifs_ext2_validate_directory_record(pos,rec,bytes,ino,ALLOC_BS,
+                         v->media.fs.total_inodes)!=IFS_EXT2_DIRECTORY_RECORD_OK){
+                rc=IFS_FS_CORRUPT;goto release;
+            }
+            if(ino==target.number && bytes==len && !memcmp(d+8u,name,len)){
+                if(previous!=UINT32_MAX){
+                    uint8_t *before=dp->after+previous;
+                    uint32_t joined=alloc_u16(before+4u)+rec;
+                    memset(d,0,rec);alloc_p16(before+4u,joined);
+                }else{
+                    memset(d,0,rec);alloc_p16(d+4u,rec);
+                }
+                dp->dirty=1;found=1;break;
+            }
+            previous=pos;pos+=rec;
+        }
+    }
+    if(!found){rc=IFS_FS_CORRUPT;goto release;}
+    if(directory){
+        rc=alloc_release_logical(&t,tp,tr,0u);if(rc!=IFS_FS_OK)goto release;
+        uint32_t links=alloc_u16(pr+26u);
+        if(!links){rc=IFS_FS_CORRUPT;goto release;}
+        alloc_p16(pr+26u,links-1u);pp->dirty=1;
+    }
+    int pointers=0;
+    for(unsigned i=0u;i<15u;++i)if(alloc_u32(tr+40u+4u*i))pointers=1;
+    if((directory && alloc_u32(tr+4u)!=ALLOC_BS) ||
+       (!directory && alloc_u32(tr+4u)) || alloc_u32(tr+28u) || pointers){
+        rc=IFS_FS_CORRUPT;goto release;
+    }
+    memset(tr,0,256u);tp->dirty=1;
+    rc=alloc_free_inode(&t,target.number,directory);if(rc!=IFS_FS_OK)goto release;
+    rc=alloc_commit(&t);
+release:
+    alloc_release(&t);
+done:
+    unscratch(v,work);return rc;
+}
 static int guarded_alloc_create(void *volume,const char *path,uint32_t type)
 {
     if(!v2_enter_operation())return IFS_FS_BUSY;
     return v2_leave_operation(alloc_create(volume,path,type));
+}
+static int guarded_alloc_remove(void *volume,const char *path)
+{
+    if(!v2_enter_operation())return IFS_FS_BUSY;
+    return v2_leave_operation(alloc_remove(volume,path));
 }
 static int alloc_append(void *volume,const char *path,uint64_t pos,
                        const void *data,uint32_t length)
@@ -1790,8 +2018,8 @@ static const IfsFsDefragOpsV2 defrag_group = {
 #endif
 };
 
-/* Volume accounting includes committed native allocation growth.
- * Remove, truncate and repair remain unadvertised. */
+/* Volume accounting includes committed native allocation changes.
+ * Truncate and repair remain unadvertised. */
 static int volume_query(void *mounted, IfsFsVolumeInfoV2 *out)
 {
     CommonVolume *v = session_lookup(mounted);
@@ -2054,7 +2282,7 @@ static const IfsFsVolumeOpsV2 volume_group = {
     , .format = guarded_format_ext2, .set_label = volume_set_label
 #endif
 };
-/* Hosted CORE supports bounded file creation and append allocation;
+/* Hosted CORE supports native creation, append allocation and removal;
  * the firmware descriptor retains its read-only contract. */
 static const IfsFsCoreOpsV2 core_group = {
     .header = {IFS_FS_GROUP_ABI_V2, sizeof(IfsFsCoreOpsV2),
@@ -2064,7 +2292,8 @@ static const IfsFsCoreOpsV2 core_group = {
 #if defined(IFS_EXT2_FIRMWARE_BUILD)
         IFS_FS_CORE_READ},
 #else
-        IFS_FS_CORE_READ | IFS_FS_CORE_WRITE | IFS_FS_CORE_CREATE},
+        IFS_FS_CORE_READ | IFS_FS_CORE_WRITE | IFS_FS_CORE_CREATE |
+        IFS_FS_CORE_REMOVE},
 #endif
     .probe = guarded_probe,
     .mount = guarded_mount,
@@ -2074,7 +2303,8 @@ static const IfsFsCoreOpsV2 core_group = {
     .read = guarded_read_file,
 #if !defined(IFS_EXT2_FIRMWARE_BUILD)
     .write = guarded_write_file,
-    .create = guarded_alloc_create
+    .create = guarded_alloc_create,
+    .remove = guarded_alloc_remove
 #endif
 };
 /* Expose classic access, modification and status-change times. EXT2 has no
