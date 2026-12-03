@@ -1233,7 +1233,8 @@ static int alloc_remove(void *volume,const char *path)
     if(lookup!=IFS_EXT2_OK){rc=status(lookup);goto done;}
     const IfsExt2NodeType kind=ifs_ext2_inode_type(&target);
     const int directory=kind==IFS_EXT2_NODE_DIRECTORY;
-    if((kind!=IFS_EXT2_NODE_REGULAR && !directory) || target.flags ||
+    const int symlink=kind==IFS_EXT2_NODE_SYMLINK;
+    if((kind!=IFS_EXT2_NODE_REGULAR && !directory && !symlink) || target.flags ||
        target.size>UINT32_MAX || target.number<11u){rc=IFS_FS_UNSUPPORTED;goto done;}
     if((directory && target.links_count!=2u) ||
        (!directory && target.links_count!=1u)){rc=IFS_FS_UNSUPPORTED;goto done;}
@@ -1245,7 +1246,9 @@ static int alloc_remove(void *volume,const char *path)
         if(scan.other){rc=IFS_FS_BUSY;goto done;}
         if(st!=IFS_EXT2_OK){rc=status(st);goto done;}
     }
-    rc=alloc_shrink_inode(v,target.number,directory?ALLOC_BS:0u);
+    if(!(symlink && target.sectors_512==0u && target.size<=60u))
+        rc=alloc_shrink_inode(v,target.number,directory?ALLOC_BS:0u);
+    else rc=IFS_FS_OK;
     if(rc!=IFS_FS_OK)goto done;
     /* Re-read after any bounded shrink commits before the final unlink. */
     lookup=engine()->lookup(&v->media,parent.number,name,len,&target,work,ALLOC_BS);
@@ -1291,6 +1294,9 @@ static int alloc_remove(void *volume,const char *path)
         uint32_t links=alloc_u16(pr+26u);
         if(!links){rc=IFS_FS_CORRUPT;goto release;}
         alloc_p16(pr+26u,links-1u);pp->dirty=1;
+    }
+    if(symlink && target.sectors_512==0u && target.size<=60u){
+        alloc_p32(tr+4u,0u);memset(tr+40u,0,60u);tp->dirty=1;
     }
     int pointers=0;
     for(unsigned i=0u;i<15u;++i)if(alloc_u32(tr+40u+4u*i))pointers=1;
@@ -1455,7 +1461,8 @@ static int alloc_rename(void *volume,const char *old_path,const char *new_path)
                                       old_len,&source,work,ALLOC_BS);
     if(st!=IFS_EXT2_OK){rc=status(st);goto done;}
     const IfsExt2NodeType kind=ifs_ext2_inode_type(&source);
-    if((kind!=IFS_EXT2_NODE_REGULAR && kind!=IFS_EXT2_NODE_DIRECTORY) ||
+    if((kind!=IFS_EXT2_NODE_REGULAR && kind!=IFS_EXT2_NODE_DIRECTORY &&
+        kind!=IFS_EXT2_NODE_SYMLINK) ||
        source.number<11u){rc=IFS_FS_UNSUPPORTED;goto done;}
     if(kind==IFS_EXT2_NODE_DIRECTORY && old_parent.number!=new_parent.number){
         IfsExt2Inode cursor=new_parent;
@@ -1481,7 +1488,8 @@ static int alloc_rename(void *volume,const char *old_path,const char *new_path)
         if(destination!=kind || found.number<11u || found.flags ||
            found.size>UINT32_MAX ||
            (destination==IFS_EXT2_NODE_DIRECTORY && found.links_count!=2u) ||
-           (destination==IFS_EXT2_NODE_REGULAR && found.links_count!=1u)){
+           ((destination==IFS_EXT2_NODE_REGULAR ||
+             destination==IFS_EXT2_NODE_SYMLINK) && found.links_count!=1u)){
             rc=destination==kind?IFS_FS_UNSUPPORTED:IFS_FS_INVALID;goto done;
         }
         if(destination==IFS_EXT2_NODE_DIRECTORY){
@@ -1494,8 +1502,11 @@ static int alloc_rename(void *volume,const char *old_path,const char *new_path)
             if(scan.other){rc=IFS_FS_BUSY;goto done;}
             if(empty!=IFS_EXT2_OK){rc=status(empty);goto done;}
         }
-        rc=alloc_shrink_inode(v,found.number,
-             destination==IFS_EXT2_NODE_DIRECTORY?ALLOC_BS:0u);
+        if(!(destination==IFS_EXT2_NODE_SYMLINK && found.sectors_512==0u &&
+             found.size<=60u))
+            rc=alloc_shrink_inode(v,found.number,
+                 destination==IFS_EXT2_NODE_DIRECTORY?ALLOC_BS:0u);
+        else rc=IFS_FS_OK;
         if(rc!=IFS_FS_OK)goto done;
         st=engine()->lookup(&v->media,new_parent.number,new_name,new_len,
                             &found,work,ALLOC_BS);
@@ -1515,7 +1526,8 @@ static int alloc_rename(void *volume,const char *old_path,const char *new_path)
                                new_name,new_len);if(rc!=IFS_FS_OK)goto release;
     }
     rc=rename_insert_entry(&t,np,nraw,(uint32_t)new_parent.size,source.number,
-                           kind==IFS_EXT2_NODE_DIRECTORY?2u:1u,new_name,new_len);
+                           kind==IFS_EXT2_NODE_DIRECTORY?2u:
+                           kind==IFS_EXT2_NODE_SYMLINK?7u:1u,new_name,new_len);
     if(rc!=IFS_FS_OK)goto release;
     if(kind==IFS_EXT2_NODE_DIRECTORY && old_parent.number!=new_parent.number){
         if(source.flags || !source.size || source.size%ALLOC_BS ||
@@ -1538,6 +1550,10 @@ static int alloc_rename(void *volume,const char *old_path,const char *new_path)
             uint32_t links=alloc_u16(nraw+26u);
             if(!links){rc=IFS_FS_CORRUPT;goto release;}
             alloc_p16(nraw+26u,links-1u);np->dirty=1;
+        }
+        if(ifs_ext2_inode_type(&destination_inode)==IFS_EXT2_NODE_SYMLINK &&
+           destination_inode.sectors_512==0u && destination_inode.size<=60u){
+            alloc_p32(draw+4u,0u);memset(draw+40u,0,60u);dp->dirty=1;
         }
         int pointers=0;
         for(unsigned i=0u;i<15u;++i)if(alloc_u32(draw+40u+4u*i))pointers=1;
