@@ -2639,6 +2639,19 @@ static int volume_repair(void *mounted,uint32_t flags,uint64_t *repairs)
     if(used)v->host.release(v->host.context,used);
     reloc_free(v,snapshot);return v2_leave_operation(rc);
 }
+static int volume_scrub(void *mounted,uint32_t flags,uint64_t *errors)
+{
+    if(errors)*errors=0u;
+    if(!errors || flags)return IFS_FS_INVALID;
+    if(!v2_enter_operation())return IFS_FS_BUSY;
+    CommonVolume *v=session_lookup(mounted);
+    if(!valid(v))return v2_leave_operation(IFS_FS_INVALID);
+    RelocPlan *snapshot=NULL;uint8_t *used=NULL;
+    int rc=reloc_snapshot(v,&snapshot,&used,0);
+    if(rc==IFS_FS_CORRUPT){*errors=1u;rc=IFS_FS_OK;}
+    if(used)v->host.release(v->host.context,used);
+    reloc_free(v,snapshot);return v2_leave_operation(rc);
+}
 static int volume_trim(void *mounted,uint64_t offset,uint64_t length)
 {
     if(!v2_enter_operation())return IFS_FS_BUSY;
@@ -2893,7 +2906,7 @@ static const IfsFsVolumeOpsV2 volume_group = {
 #if !defined(IFS_EXT2_FIRMWARE_BUILD)
         | IFS_FS_VOLUME_FORMAT | IFS_FS_VOLUME_LABEL_SET |
           IFS_FS_VOLUME_CHECK | IFS_FS_VOLUME_REPAIR
-        | IFS_FS_VOLUME_TRIM
+        | IFS_FS_VOLUME_SCRUB | IFS_FS_VOLUME_TRIM
 #endif
     },
     .query = guarded_volume_query,
@@ -2901,7 +2914,7 @@ static const IfsFsVolumeOpsV2 volume_group = {
     .sync = guarded_volume_sync
 #if !defined(IFS_EXT2_FIRMWARE_BUILD)
     , .format = guarded_format_ext2, .set_label = volume_set_label,
-      .check = volume_check, .repair = volume_repair
+      .check = volume_check, .repair = volume_repair, .scrub = volume_scrub
       , .trim = volume_trim
 #endif
 };
