@@ -1535,7 +1535,7 @@ static int alloc_rename(void *volume,const char *old_path,const char *new_path)
     }
     st=engine()->lookup(&v->media,new_parent.number,new_name,new_len,
                         &found,work,ALLOC_BS);
-    int replacing=st==IFS_EXT2_OK;
+    int replacing=st==IFS_EXT2_OK,destination_inline=0;
     if(!replacing && st!=IFS_EXT2_ERROR_NOT_FOUND){rc=status(st);goto done;}
     if(replacing){
         if(v->open_handles){rc=IFS_FS_BUSY;goto done;}
@@ -1560,11 +1560,20 @@ static int alloc_rename(void *volume,const char *old_path,const char *new_path)
             if(empty!=IFS_EXT2_OK){rc=status(empty);goto done;}
         }
         if(found.links_count>1u)rc=IFS_FS_OK;
-        else if(!(destination==IFS_EXT2_NODE_SYMLINK && found.sectors_512==0u &&
-                  found.size<=60u))
+        else{
+            if(destination==IFS_EXT2_NODE_SYMLINK){
+                uint8_t destination_raw[256u];
+                rc=xattr_read_inode_raw(v,found.number,destination_raw);
+                if(rc!=IFS_FS_OK)goto done;
+                uint32_t attributes=alloc_u32(destination_raw+104u);
+                destination_inline=found.size<=60u &&
+                    found.sectors_512==(attributes?8u:0u);
+            }
+            if(!destination_inline)
             rc=alloc_shrink_inode(v,found.number,
                  destination==IFS_EXT2_NODE_DIRECTORY?ALLOC_BS:0u);
-        else rc=IFS_FS_OK;
+            else rc=IFS_FS_OK;
+        }
         if(rc!=IFS_FS_OK)goto done;
         st=engine()->lookup(&v->media,new_parent.number,new_name,new_len,
                             &found,work,ALLOC_BS);
@@ -1613,9 +1622,12 @@ static int alloc_rename(void *volume,const char *old_path,const char *new_path)
             if(!links){rc=IFS_FS_CORRUPT;goto release;}
             alloc_p16(nraw+26u,links-1u);np->dirty=1;
         }
-        if(ifs_ext2_inode_type(&destination_inode)==IFS_EXT2_NODE_SYMLINK &&
-           destination_inode.sectors_512==0u && destination_inode.size<=60u){
+        if(destination_inline){
             alloc_p32(draw+4u,0u);memset(draw+40u,0,60u);dp->dirty=1;
+        }
+        if(alloc_u32(draw+104u)){
+            rc=xattr_release_block(&t,dp,draw,alloc_u32(draw+104u));
+            if(rc!=IFS_FS_OK)goto release;
         }
         int pointers=0;
         for(unsigned i=0u;i<15u;++i)if(alloc_u32(draw+40u+4u*i))pointers=1;
@@ -1652,7 +1664,7 @@ static int alloc_write_inode(CommonVolume *v,const IfsExt2Inode *inode,
     AllocTxn t={.v=v,.hint=v->allocation_hint};
     AllocPatch *ip;uint8_t *raw;
     rc=alloc_inode(&t,inode->number,&ip,&raw);if(rc!=IFS_FS_OK)goto release;
-    if(alloc_u32(raw+104u) || alloc_u32(raw+112u)){
+    if(alloc_u32(raw+112u)){
         rc=IFS_FS_UNSUPPORTED;goto release;
     }
     if(pos>inode->size && inode->size%ALLOC_BS){
