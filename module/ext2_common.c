@@ -2013,9 +2013,8 @@ static const IfsFsCoreOpsV2 core_group = {
     .create = guarded_alloc_create
 #endif
 };
-/* Expose ownership and permissions from the same verified inode used
- * by STAT. No second parser and no metadata mutation are required.
- * GET_TIMES is not advertised: classic inodes lack a creation time. */
+/* Expose classic access, modification and status-change times. EXT2 has no
+ * creation timestamp, so that presence bit remains absent. */
 static int metadata_get(void *volume,const char *path,IfsFsMetadataV2 *out)
 {
     if (!out || out->structure_bytes<sizeof(*out)) return IFS_FS_INVALID;
@@ -2030,16 +2029,82 @@ static int metadata_get(void *volume,const char *path,IfsFsMetadataV2 *out)
     int rc=resolve(v,path,&inode,&name,&length,work);
     if (rc==IFS_FS_OK) {
         *out=(IfsFsMetadataV2){.structure_bytes=sizeof(*out),
-            .mask=IFS_FS_META_GET_MODE,.mode=inode.mode,
-            .owner=inode.uid,.group=inode.gid};
+            .mask=IFS_FS_METADATA_MODIFIED|IFS_FS_METADATA_ACCESSED|
+                  IFS_FS_METADATA_CHANGED|IFS_FS_METADATA_MODE|
+                  IFS_FS_METADATA_OWNER|IFS_FS_METADATA_GROUP,
+            .modified_ns=(int64_t)inode.modification_time*INT64_C(1000000000),
+            .accessed_ns=(int64_t)inode.access_time*INT64_C(1000000000),
+            .changed_ns=(int64_t)inode.change_time*INT64_C(1000000000),
+            .mode=inode.mode,.owner=inode.uid,.group=inode.gid};
     }
     unscratch(v,work);
     return v2_leave_operation(rc);
 }
+#if !defined(IFS_EXT2_FIRMWARE_BUILD)
+static int metadata_time(int64_t ns,uint32_t *seconds)
+{
+    if(ns<0 || (uint64_t)ns/UINT64_C(1000000000)>UINT32_MAX)
+        return IFS_FS_INVALID;
+    *seconds=(uint32_t)((uint64_t)ns/UINT64_C(1000000000));return IFS_FS_OK;
+}
+static int metadata_set(void *volume,const char *path,const IfsFsMetadataV2 *in)
+{
+    if(!in || in->structure_bytes<sizeof(*in))return IFS_FS_INVALID;
+    const uint32_t supported=IFS_FS_METADATA_MODIFIED|IFS_FS_METADATA_ACCESSED|
+        IFS_FS_METADATA_CHANGED|IFS_FS_METADATA_MODE|IFS_FS_METADATA_OWNER|
+        IFS_FS_METADATA_GROUP;
+    if(!in->mask || (in->mask&~supported))return IFS_FS_UNSUPPORTED;
+    if(!v2_enter_operation())return IFS_FS_BUSY;
+    CommonVolume *v=session_lookup(volume);int rc=alloc_profile(v);
+    if(rc!=IFS_FS_OK || !path){
+        if(rc==IFS_FS_OK)rc=IFS_FS_INVALID;
+        return v2_leave_operation(rc);
+    }
+    if(v->reloc_plan)return v2_leave_operation(IFS_FS_BUSY);
+    void *work=scratch(v);if(!work)return v2_leave_operation(IFS_FS_NO_MEMORY);
+    IfsExt2Inode inode;rc=resolve(v,path,&inode,NULL,NULL,work);
+    if(rc!=IFS_FS_OK)goto done;
+    AllocTxn t={.v=v,.hint=v->allocation_hint};AllocPatch *ip;uint8_t *raw;
+    rc=alloc_inode(&t,inode.number,&ip,&raw);if(rc!=IFS_FS_OK)goto release;
+    uint32_t seconds=0u;
+    if(in->mask&IFS_FS_METADATA_MODIFIED){
+        rc=metadata_time(in->modified_ns,&seconds);if(rc!=IFS_FS_OK)goto release;
+        alloc_p32(raw+16u,seconds);
+    }
+    if(in->mask&IFS_FS_METADATA_ACCESSED){
+        rc=metadata_time(in->accessed_ns,&seconds);if(rc!=IFS_FS_OK)goto release;
+        alloc_p32(raw+8u,seconds);
+    }
+    if(in->mask&IFS_FS_METADATA_CHANGED){
+        rc=metadata_time(in->changed_ns,&seconds);if(rc!=IFS_FS_OK)goto release;
+        alloc_p32(raw+12u,seconds);
+    }
+    if(in->mask&IFS_FS_METADATA_MODE)
+        alloc_p16(raw,(alloc_u16(raw)&0170000u)|(in->mode&07777u));
+    if(in->mask&IFS_FS_METADATA_OWNER){
+        alloc_p16(raw+2u,in->owner);alloc_p16(raw+120u,in->owner>>16);
+    }
+    if(in->mask&IFS_FS_METADATA_GROUP){
+        alloc_p16(raw+24u,in->group);alloc_p16(raw+122u,in->group>>16);
+    }
+    ip->dirty=1;rc=alloc_commit(&t);
+release:
+    alloc_release(&t);
+done:
+    unscratch(v,work);return v2_leave_operation(rc);
+}
+#endif
 static const IfsFsMetadataOpsV2 metadata_group={
     .header={IFS_FS_GROUP_ABI_V2,sizeof(metadata_group),
-             IFS_FS_GROUP_METADATA,0u,IFS_FS_META_GET_MODE},
+             IFS_FS_GROUP_METADATA,0u,IFS_FS_META_GET_TIMES|IFS_FS_META_GET_MODE
+#if !defined(IFS_EXT2_FIRMWARE_BUILD)
+             |IFS_FS_META_SET_TIMES|IFS_FS_META_SET_MODE
+#endif
+             },
     .get=metadata_get
+#if !defined(IFS_EXT2_FIRMWARE_BUILD)
+    ,.set=metadata_set
+#endif
 };
 
 static const IfsFsGroupHeaderV2 *query_group(uint32_t group,
