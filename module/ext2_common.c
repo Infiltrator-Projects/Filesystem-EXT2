@@ -2692,11 +2692,74 @@ static int volume_resize(void *mounted,uint64_t bytes,uint32_t flags)
         return v2_leave_operation(IFS_FS_BUSY);
     uint64_t old_blocks=v->media.fs.total_blocks,new_blocks=bytes/ALLOC_BS;
     if(new_blocks==old_blocks)return v2_leave_operation(IFS_FS_OK);
-    if(new_blocks<old_blocks || old_blocks%32768u || new_blocks%32768u ||
+    if(!new_blocks || old_blocks%32768u || new_blocks%32768u ||
        new_blocks>128ull*32768u || bytes>v->host.volume_bytes)
         return v2_leave_operation(IFS_FS_UNSUPPORTED);
     uint32_t old_groups=(uint32_t)(old_blocks/32768u);
     uint32_t new_groups=(uint32_t)(new_blocks/32768u);
+    if(new_blocks<old_blocks){
+        int dirtied=0;
+        RelocPlan *snapshot=NULL;uint8_t *used=NULL;
+        rc=reloc_snapshot(v,&snapshot,&used,0);if(rc!=IFS_FS_OK)goto fail;
+        for(uint32_t g=new_groups;g<old_groups;++g){
+            for(uint32_t k=68u;k<32768u;++k)
+                if(reloc_bit(used,g*32768u+k)){rc=IFS_FS_BUSY;goto shrink_done;}
+            uint8_t inode_map[ALLOC_BS];
+            rc=jread(&v->host,g*32768u+3u,inode_map);if(rc!=IFS_FS_OK)goto shrink_done;
+            for(uint32_t i=0u;i<128u;++i)
+                if(inode_map[i]){rc=IFS_FS_BUSY;goto shrink_done;}
+        }
+        uint8_t shrink_sb[ALLOC_BS],shrink_gdt[ALLOC_BS];
+        rc=jread(&v->host,0u,shrink_sb);if(rc!=IFS_FS_OK)goto shrink_done;
+        rc=jread(&v->host,1u,shrink_gdt);if(rc!=IFS_FS_OK)goto shrink_done;
+        for(uint32_t g=new_groups;g<old_groups;++g){
+            uint8_t *d=shrink_gdt+g*32u;
+            if(alloc_u16(d+12u)!=32768u-68u || alloc_u16(d+14u)!=1024u ||
+               alloc_u16(d+16u)){rc=IFS_FS_CORRUPT;goto shrink_done;}
+            memset(d,0,32u);
+        }
+        AllocTxn dirty={.v=v};rc=native_reloc_state(&dirty,2u);
+        if(rc!=IFS_FS_OK)goto shrink_done;
+        dirtied=1;
+        uint32_t removed=old_groups-new_groups;
+        uint32_t free_blocks=alloc_u32(shrink_sb+1024u+12u)-removed*(32768u-68u);
+        uint32_t free_inodes=alloc_u32(shrink_sb+1024u+16u)-removed*1024u;
+        alloc_p32(shrink_sb+1024u,new_groups*1024u);
+        alloc_p32(shrink_sb+1024u+4u,(uint32_t)new_blocks);
+        alloc_p32(shrink_sb+1024u+12u,free_blocks);
+        alloc_p32(shrink_sb+1024u+16u,free_inodes);
+        alloc_p16(shrink_sb+1024u+58u,2u);
+        for(uint32_t g=1u;g<new_groups;++g){
+            uint8_t backup[1024u];memcpy(backup,shrink_sb+1024u,sizeof(backup));
+            alloc_p16(backup+90u,g);
+            rc=ifs_fs_host_write_bytes_v2(&v->host,
+                 (uint64_t)g*32768u*ALLOC_BS,backup,sizeof(backup));
+            if(rc!=IFS_FS_OK)goto shrink_done;
+            rc=ifs_fs_host_write_bytes_v2(&v->host,
+                 ((uint64_t)g*32768u+1u)*ALLOC_BS,shrink_gdt,ALLOC_BS);
+            if(rc!=IFS_FS_OK)goto shrink_done;
+        }
+        if(v->host.flush(v->host.context)!=0){rc=IFS_FS_IO_ERROR;goto shrink_done;}
+        rc=jwrite(&v->host,1u,shrink_gdt);if(rc!=IFS_FS_OK)goto shrink_done;
+        if(v->host.flush(v->host.context)!=0){rc=IFS_FS_IO_ERROR;goto shrink_done;}
+        rc=jwrite(&v->host,0u,shrink_sb);if(rc!=IFS_FS_OK)goto shrink_done;
+        if(v->host.flush(v->host.context)!=0){rc=IFS_FS_IO_ERROR;goto shrink_done;}
+        v->media.fs.total_blocks=new_blocks;v->media.fs.byte_size=bytes;
+        v->media.fs.group_count=new_groups;v->media.fs.total_inodes=new_groups*1024u;
+        v->media.fs.free_blocks=free_blocks;
+        v->media.fs.super.blocks_count=(uint32_t)new_blocks;
+        v->media.fs.super.inodes_count=new_groups*1024u;
+        v->media.fs.super.free_blocks_count=free_blocks;
+        v->media.fs.super.free_inodes_count=free_inodes;
+        v->media.fs.super.group_count=new_groups;
+        rc=native_reloc_state(&dirty,1u);
+        if(rc==IFS_FS_OK){v->media.fs.state=1u;v->media.fs.super.state=1u;}
+shrink_done:
+        if(used)v->host.release(v->host.context,used);
+        reloc_free(v,snapshot);
+        if(dirtied && rc!=IFS_FS_OK)v->mutation_fault=1;
+        return v2_leave_operation(rc);
+    }
     uint32_t added=new_groups-old_groups;
     uint8_t sb[ALLOC_BS],gdt[ALLOC_BS],block[ALLOC_BS];
     rc=jread(&v->host,0u,sb);if(rc!=IFS_FS_OK)goto fail;
