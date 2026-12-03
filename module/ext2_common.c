@@ -1975,10 +1975,10 @@ static const IfsFsHandlesV2 handles_group={
 };
 
 typedef struct {
-    uint32_t inode,blocks,target,reserve;
+    uint32_t inode,blocks,data_blocks,target,reserve;
     uint64_t size;
     unsigned char digest[32];
-    int sparse;
+    uint8_t *present;
 } RelocFile;
 typedef struct {
     RelocFile *files;
@@ -2006,7 +2006,12 @@ static void reloc_mark(uint8_t *map,uint32_t n)
 static void reloc_free(CommonVolume *v,RelocPlan *p)
 {
     if(!p)return;
-    if(p->files)v->host.release(v->host.context,p->files);
+    if(p->files){
+        for(uint32_t i=0u;i<p->capacity;++i)
+            if(p->files[i].present)
+                v->host.release(v->host.context,p->files[i].present);
+        v->host.release(v->host.context,p->files);
+    }
     v->host.release(v->host.context,p);
 }
 static void reloc_discard(CommonVolume *v)
@@ -2147,12 +2152,18 @@ static int reloc_inode(RelocScan *s,const IfsExt2Inode *inode,RelocFile *file)
         uint64_t blocks=(inode->size+ALLOC_BS-1u)/ALLOC_BS;
         if(blocks>UINT32_MAX){rc=IFS_FS_UNSUPPORTED;goto done;}
         file->blocks=(uint32_t)blocks;
+        if(file->blocks){
+            size_t bytes=((size_t)file->blocks+7u)/8u;
+            file->present=s->v->host.allocate(s->v->host.context,bytes);
+            if(!file->present){rc=IFS_FS_NO_MEMORY;goto done;}
+            memset(file->present,0,bytes);
+        }
         for(uint32_t logical=0u;logical<file->blocks;++logical){
             ifs_ext2_u64 physical=0u;int hole=0;
             IfsExt2Status map=ifs_ext2_map_file_block(&s->v->media.fs,inode,
                                 logical,&physical,&hole,s->scratch,ALLOC_BS);
             if(map!=IFS_EXT2_OK){rc=status(map);goto done;}
-            if(hole){file->sparse=1;break;}
+            if(!hole){reloc_mark(file->present,logical);++file->data_blocks;}
         }
         if(EVP_DigestFinal_ex(md,file->digest,&length)!=1 || length!=32u)
             rc=IFS_FS_IO_ERROR;
@@ -2233,6 +2244,7 @@ static int reloc_snapshot(CommonVolume *v,RelocPlan **out,uint8_t **bitmap,
     if(!p)return IFS_FS_NO_MEMORY;
     memset(p,0,sizeof(*p));p->capacity=cap;p->total=total;
     p->files=v->host.allocate(v->host.context,(size_t)cap*sizeof(*p->files));
+    if(p->files)memset(p->files,0,(size_t)cap*sizeof(*p->files));
     uint8_t *used=v->host.allocate(v->host.context,nb);
     uint8_t *owned=v->host.allocate(v->host.context,nb);
     uint8_t *inodes=v->host.allocate(v->host.context,ib);
@@ -2248,7 +2260,6 @@ static int reloc_snapshot(CommonVolume *v,RelocPlan **out,uint8_t **bitmap,
     memset(used,0,nb);memset(owned,0,nb);memset(inodes,0,ib);
     memset(links,0,(size_t)v->media.fs.total_inodes*sizeof(*links));
     memset(xrefs,0,(size_t)total*sizeof(*xrefs));
-    memset(p->files,0,(size_t)cap*sizeof(*p->files));
     rc=jread(&v->host,1u,gdt);if(rc!=IFS_FS_OK)goto done;
     const uint32_t groups=v->media.fs.group_count;
     for(uint32_t g=0;g<groups;++g) {
@@ -2450,10 +2461,9 @@ static int reloc_plan(void *volume,const char *path,uint32_t policy,void **out)
     uint32_t cursor=0;
     for(uint32_t i=0;i<p->count;++i) {
         RelocFile *f=&p->files[i];
-        if(!f->blocks)continue;
-        if(f->sparse){rc=IFS_FS_UNSUPPORTED;goto done;}
-        f->reserve=policy?(f->blocks+9u)/10u:0u;
-        const uint32_t need=f->blocks+f->reserve;
+        if(!f->data_blocks)continue;
+        f->reserve=policy?(f->data_blocks+9u)/10u:0u;
+        const uint32_t need=f->data_blocks+f->reserve;
         uint32_t run=0;
         for(;cursor<p->total;++cursor) {
             if(reloc_cancel(v)){rc=IFS_FS_BUSY;goto done;}
@@ -2531,26 +2541,32 @@ static int reloc_execute(void *volume,void *token,uint64_t *moved)
     p->executed=-1;
     for(uint32_t i=0;i<p->count;++i) {
         RelocFile *f=&p->files[i];
-        for(uint32_t start=0;start<f->blocks;) {
-            const uint32_t count=f->blocks-start>24u?24u:f->blocks-start;
+        uint32_t logical=0u,ordinal=0u;
+        while(ordinal<f->data_blocks) {
+            uint64_t batch_moved=0u;
             AllocTxn t={.v=v,.hint=v->allocation_hint};
             AllocPatch *ip;uint8_t *raw;
             rc=alloc_inode(&t,f->inode,&ip,&raw);
             if(rc==IFS_FS_OK) {
-                for(uint32_t j=0;j<count;++j) {
-                    rc=reloc_one(&t,ip,raw,start+j,f->target+start+j);
+                uint32_t batch=0u;
+                while(logical<f->blocks && batch<24u){
+                    uint32_t current=logical++;
+                    if(!reloc_bit(f->present,current))continue;
+                    rc=reloc_one(&t,ip,raw,current,f->target+ordinal);
                     if(rc!=IFS_FS_OK)break;
+                    uint64_t offset=(uint64_t)current*ALLOC_BS;
+                    uint64_t bytes=f->size-offset;
+                    batch_moved+=bytes<ALLOC_BS?bytes:ALLOC_BS;
+                    ++ordinal;++batch;
                 }
+                if(rc==IFS_FS_OK && !batch)rc=IFS_FS_CORRUPT;
             }
             /* Net allocation is zero. The UUID-bound native redo area
              * checkpoints destination, pointer and both bitmaps. */
             if(rc==IFS_FS_OK)rc=ej_commit(&t);
             alloc_release(&t);
             if(rc!=IFS_FS_OK)return rc;
-            start+=count;
-            const uint64_t bytes=(uint64_t)count*ALLOC_BS;
-            const uint64_t remaining=f->size-(uint64_t)(start-count)*ALLOC_BS;
-            *moved+=remaining<bytes?remaining:bytes;
+            *moved+=batch_moved;
         }
     }
     p->executed=1;return IFS_FS_OK;
@@ -2578,15 +2594,20 @@ static int reloc_verify(void *volume,void *token)
         IfsExt2Inode inode;
         rc=status(ifs_ext2_read_inode(&v->media.fs,f->inode,&inode,work,ALLOC_BS));
         if(rc!=IFS_FS_OK)goto done;
+        uint32_t ordinal=0u;
         for(uint32_t j=0;j<f->blocks;++j) {
             ifs_ext2_u64 physical=0;int hole=0;
             rc=status(ifs_ext2_map_file_block(&v->media.fs,&inode,j,
                                               &physical,&hole,work,ALLOC_BS));
             if(rc!=IFS_FS_OK)goto done;
-            if(hole || physical!=f->target+j){rc=IFS_FS_CORRUPT;goto done;}
+            if(reloc_bit(f->present,j)){
+                if(hole || physical!=f->target+ordinal){rc=IFS_FS_CORRUPT;goto done;}
+                ++ordinal;
+            }else if(!hole){rc=IFS_FS_CORRUPT;goto done;}
         }
+        if(ordinal!=f->data_blocks){rc=IFS_FS_CORRUPT;goto done;}
         for(uint32_t j=0;j<f->reserve;++j)
-            if(reloc_bit(used,f->target+f->blocks+j)) {
+            if(reloc_bit(used,f->target+f->data_blocks+j)) {
                 rc=IFS_FS_CORRUPT;goto done;
             }
     }
