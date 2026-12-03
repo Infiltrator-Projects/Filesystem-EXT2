@@ -583,6 +583,9 @@ typedef struct {
     unsigned count;
     uint32_t blocks,inodes,hint;
 } AllocTxn;
+static int native_reloc_state(AllocTxn *t,uint16_t state);
+static int native_reloc_gdt(CommonVolume *v,const uint8_t gdt[ALLOC_BS]);
+static int native_reloc_super(CommonVolume *v,const uint8_t primary[ALLOC_BS]);
 static uint32_t alloc_u16(const uint8_t *p)
 {return (uint32_t)p[0]|((uint32_t)p[1]<<8);}
 static uint32_t alloc_u32(const uint8_t *p)
@@ -644,15 +647,33 @@ static int alloc_commit(AllocTxn *t)
     unsigned attempted=0;int rc=IFS_FS_OK;
     if(t->blocks>v->media.fs.free_blocks ||
        t->inodes>v->media.fs.super.free_inodes_count)return IFS_FS_CORRUPT;
+    rc=native_reloc_state(t,2u);
+    if(rc!=IFS_FS_OK){v->mutation_fault=1;return rc;}
     for(unsigned i=0;i<t->count;++i) {
         AllocPatch *p=&t->patches[i];
         if(!p->dirty)continue;
+        if(p->number==0u)alloc_p16(p->after+1024u+58u,2u);
         if(h->cancelled && h->cancelled(h->context)){rc=IFS_FS_BUSY;break;}
         attempted=i+1u;
         rc=ifs_fs_host_write_bytes_v2(h,(uint64_t)p->number*ALLOC_BS,p->after,ALLOC_BS);
         if(rc!=IFS_FS_OK)break;
     }
+    if(rc==IFS_FS_OK){
+        for(unsigned i=0u;i<t->count;++i){
+            AllocPatch *p=&t->patches[i];
+            if(p->dirty && p->number==1u){
+                rc=native_reloc_gdt(v,p->after);break;
+            }
+        }
+        for(unsigned i=0u;rc==IFS_FS_OK && i<t->count;++i){
+            AllocPatch *p=&t->patches[i];
+            if(p->dirty && p->number==0u){
+                rc=native_reloc_super(v,p->after);break;
+            }
+        }
+    }
     if(rc==IFS_FS_OK && h->flush(h->context)!=0)rc=IFS_FS_IO_ERROR;
+    if(rc==IFS_FS_OK)rc=native_reloc_state(t,1u);
     if(rc!=IFS_FS_OK) {
         int bad=0;
         while(attempted) {
@@ -660,7 +681,14 @@ static int alloc_commit(AllocTxn *t)
             if(p->dirty && ifs_fs_host_write_bytes_v2(h,(uint64_t)p->number*ALLOC_BS,
                                       p->before,ALLOC_BS)!=IFS_FS_OK)bad=1;
         }
+        for(unsigned i=0u;i<t->count;++i){
+            AllocPatch *p=&t->patches[i];
+            if(!p->dirty)continue;
+            if(p->number==1u && native_reloc_gdt(v,p->before)!=IFS_FS_OK)bad=1;
+            if(p->number==0u && native_reloc_super(v,p->before)!=IFS_FS_OK)bad=1;
+        }
         if(h->flush(h->context)!=0)bad=1;
+        if(!bad && native_reloc_state(t,1u)!=IFS_FS_OK)bad=1;
         if(bad)v->mutation_fault=1;
         return rc;
     }
@@ -690,6 +718,19 @@ static int native_reloc_gdt(CommonVolume *v,const uint8_t gdt[ALLOC_BS])
     for(uint32_t g=1u;g<v->media.fs.group_count;++g){
         int rc=ifs_fs_host_write_bytes_v2(h,
             ((uint64_t)g*32768u+1u)*ALLOC_BS,gdt,ALLOC_BS);
+        if(rc!=IFS_FS_OK)return rc;
+    }
+    return IFS_FS_OK;
+}
+static int native_reloc_super(CommonVolume *v,const uint8_t primary[ALLOC_BS])
+{
+    const IfsFsHostRuntimeV2 *h=&v->host;uint8_t backup[1024u];
+    for(uint32_t g=1u;g<v->media.fs.group_count;++g){
+        uint64_t at=(uint64_t)g*32768u*ALLOC_BS;
+        int rc=ifs_fs_host_read_bytes_v2(h,at,backup,sizeof(backup));
+        if(rc!=IFS_FS_OK)return rc;
+        memcpy(backup+12u,primary+1024u+12u,8u);
+        rc=ifs_fs_host_write_bytes_v2(h,at,backup,sizeof(backup));
         if(rc!=IFS_FS_OK)return rc;
     }
     return IFS_FS_OK;
