@@ -2682,6 +2682,79 @@ done:
     if(used)v->host.release(v->host.context,used);
     reloc_free(v,snapshot);return v2_leave_operation(rc);
 }
+static int volume_resize(void *mounted,uint64_t bytes,uint32_t flags)
+{
+    if(flags || bytes%ALLOC_BS)return IFS_FS_INVALID;
+    if(!v2_enter_operation())return IFS_FS_BUSY;
+    CommonVolume *v=session_lookup(mounted);int rc=alloc_profile(v);
+    if(rc!=IFS_FS_OK)return v2_leave_operation(rc);
+    if(v->reloc_plan || v->open_handles || v->mutation_fault)
+        return v2_leave_operation(IFS_FS_BUSY);
+    uint64_t old_blocks=v->media.fs.total_blocks,new_blocks=bytes/ALLOC_BS;
+    if(new_blocks==old_blocks)return v2_leave_operation(IFS_FS_OK);
+    if(new_blocks<old_blocks || old_blocks%32768u || new_blocks%32768u ||
+       new_blocks>128ull*32768u || bytes>v->host.volume_bytes)
+        return v2_leave_operation(IFS_FS_UNSUPPORTED);
+    uint32_t old_groups=(uint32_t)(old_blocks/32768u);
+    uint32_t new_groups=(uint32_t)(new_blocks/32768u);
+    uint32_t added=new_groups-old_groups;
+    uint8_t sb[ALLOC_BS],gdt[ALLOC_BS],block[ALLOC_BS];
+    rc=jread(&v->host,0u,sb);if(rc!=IFS_FS_OK)goto fail;
+    rc=jread(&v->host,1u,gdt);if(rc!=IFS_FS_OK)goto fail;
+    AllocTxn state={.v=v};rc=native_reloc_state(&state,2u);
+    if(rc!=IFS_FS_OK)goto fail;
+    memset(block,0,sizeof(block));
+    for(uint32_t g=old_groups;g<new_groups;++g){
+        uint32_t base=g*32768u;uint8_t *d=gdt+g*32u;
+        alloc_p32(d,base+2u);alloc_p32(d+4u,base+3u);
+        alloc_p32(d+8u,base+4u);alloc_p16(d+12u,32768u-68u);
+        alloc_p16(d+14u,1024u);alloc_p16(d+16u,0u);
+        memset(block,0,sizeof(block));
+        for(uint32_t bit=0u;bit<68u;++bit)reloc_mark(block,bit);
+        rc=jwrite(&v->host,base+2u,block);if(rc!=IFS_FS_OK)goto fail;
+        memset(block,0xff,sizeof(block));memset(block,0,128u);
+        rc=jwrite(&v->host,base+3u,block);if(rc!=IFS_FS_OK)goto fail;
+        memset(block,0,sizeof(block));
+        for(uint32_t i=0u;i<64u;++i){
+            rc=jwrite(&v->host,base+4u+i,block);if(rc!=IFS_FS_OK)goto fail;
+        }
+    }
+    uint32_t free_blocks=alloc_u32(sb+1024u+12u)+added*(32768u-68u);
+    uint32_t free_inodes=alloc_u32(sb+1024u+16u)+added*1024u;
+    alloc_p32(sb+1024u,(uint32_t)new_groups*1024u);
+    alloc_p32(sb+1024u+4u,(uint32_t)new_blocks);
+    alloc_p32(sb+1024u+12u,free_blocks);
+    alloc_p32(sb+1024u+16u,free_inodes);
+    alloc_p16(sb+1024u+58u,2u);
+    for(uint32_t g=1u;g<new_groups;++g){
+        uint8_t backup[1024u];memcpy(backup,sb+1024u,sizeof(backup));
+        alloc_p16(backup+90u,g);
+        rc=ifs_fs_host_write_bytes_v2(&v->host,(uint64_t)g*32768u*ALLOC_BS,
+                                      backup,sizeof(backup));
+        if(rc!=IFS_FS_OK)goto fail;
+        rc=ifs_fs_host_write_bytes_v2(&v->host,
+             ((uint64_t)g*32768u+1u)*ALLOC_BS,gdt,ALLOC_BS);
+        if(rc!=IFS_FS_OK)goto fail;
+    }
+    if(v->host.flush(v->host.context)!=0){rc=IFS_FS_IO_ERROR;goto fail;}
+    rc=jwrite(&v->host,1u,gdt);if(rc!=IFS_FS_OK)goto fail;
+    if(v->host.flush(v->host.context)!=0){rc=IFS_FS_IO_ERROR;goto fail;}
+    rc=jwrite(&v->host,0u,sb);if(rc!=IFS_FS_OK)goto fail;
+    if(v->host.flush(v->host.context)!=0){rc=IFS_FS_IO_ERROR;goto fail;}
+    v->media.fs.total_blocks=new_blocks;v->media.fs.byte_size=bytes;
+    v->media.fs.group_count=new_groups;v->media.fs.total_inodes=new_groups*1024u;
+    v->media.fs.free_blocks=free_blocks;
+    v->media.fs.super.blocks_count=(uint32_t)new_blocks;
+    v->media.fs.super.inodes_count=new_groups*1024u;
+    v->media.fs.super.free_blocks_count=free_blocks;
+    v->media.fs.super.free_inodes_count=free_inodes;
+    v->media.fs.super.group_count=new_groups;
+    rc=native_reloc_state(&state,1u);if(rc!=IFS_FS_OK)goto fail;
+    v->media.fs.state=1u;v->media.fs.super.state=1u;
+    return v2_leave_operation(IFS_FS_OK);
+fail:
+    v->mutation_fault=1;return v2_leave_operation(rc);
+}
 #endif
 
 #if !defined(IFS_EXT2_FIRMWARE_BUILD)
@@ -2906,7 +2979,7 @@ static const IfsFsVolumeOpsV2 volume_group = {
 #if !defined(IFS_EXT2_FIRMWARE_BUILD)
         | IFS_FS_VOLUME_FORMAT | IFS_FS_VOLUME_LABEL_SET |
           IFS_FS_VOLUME_CHECK | IFS_FS_VOLUME_REPAIR
-        | IFS_FS_VOLUME_SCRUB | IFS_FS_VOLUME_TRIM
+        | IFS_FS_VOLUME_RESIZE | IFS_FS_VOLUME_SCRUB | IFS_FS_VOLUME_TRIM
 #endif
     },
     .query = guarded_volume_query,
@@ -2914,7 +2987,8 @@ static const IfsFsVolumeOpsV2 volume_group = {
     .sync = guarded_volume_sync
 #if !defined(IFS_EXT2_FIRMWARE_BUILD)
     , .format = guarded_format_ext2, .set_label = volume_set_label,
-      .check = volume_check, .repair = volume_repair, .scrub = volume_scrub
+      .resize = volume_resize, .check = volume_check,
+      .repair = volume_repair, .scrub = volume_scrub
       , .trim = volume_trim
 #endif
 };
