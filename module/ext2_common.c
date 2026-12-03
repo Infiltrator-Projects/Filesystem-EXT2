@@ -639,6 +639,14 @@ static void alloc_set_size_raw(uint8_t *raw,uint64_t size)
     alloc_p32(raw+4u,(uint32_t)size);
     if(alloc_regular_raw(raw))alloc_p32(raw+108u,(uint32_t)(size>>32));
 }
+static void alloc_touch(CommonVolume *v,uint8_t *raw,int modified)
+{
+    if(!v->host.realtime_ns)return;
+    uint64_t now=v->host.realtime_ns(v->host.context)/UINT64_C(1000000000);
+    if(now>UINT32_MAX)return;
+    alloc_p32(raw+12u,(uint32_t)now);
+    if(modified)alloc_p32(raw+16u,(uint32_t)now);
+}
 static int alloc_geometry_state(CommonVolume *v,int recovering)
 {
     if(!mounted_session(v))return IFS_FS_INVALID;
@@ -1131,7 +1139,8 @@ static int alloc_shrink_inode(CommonVolume *v,uint32_t number,uint64_t minimum)
                 }
             }
             if(rc!=IFS_FS_OK){alloc_release(&t);return rc;}
-            alloc_set_size_raw(raw,left==floor?minimum:left*ALLOC_BS);ip->dirty=1;
+            alloc_set_size_raw(raw,left==floor?minimum:left*ALLOC_BS);
+            alloc_touch(v,raw,1);ip->dirty=1;
             rc=alloc_commit(&t);
         }
         alloc_release(&t);if(rc!=IFS_FS_OK)return rc;
@@ -1253,6 +1262,7 @@ static int alloc_create(void *volume,const char *path,uint32_t type)
     alloc_p32(d,ino);alloc_p16(d+4,rec);d[6]=(uint8_t)len;
     d[7]=dir_type;
     memcpy(d+8,name,len);dp->dirty=1;
+    alloc_touch(v,rr,1);rp->dirty=1;
     rc=alloc_commit(&t);
 release:
     alloc_release(&t);
@@ -1320,7 +1330,8 @@ static int alloc_remove(void *volume,const char *path)
         if(rc==IFS_FS_OK)rc=rename_remove_entry(&links,pp,pr,
              (uint32_t)parent.size,target.number,name,len);
         if(rc==IFS_FS_OK){
-            alloc_p16(tr+26u,target.links_count-1u);tp->dirty=1;
+            alloc_p16(tr+26u,target.links_count-1u);alloc_touch(v,tr,0);tp->dirty=1;
+            alloc_touch(v,pr,1);pp->dirty=1;
             rc=alloc_commit(&links);
         }
         alloc_release(&links);goto done;
@@ -1375,6 +1386,7 @@ static int alloc_remove(void *volume,const char *path)
         }
     }
     if(!found){rc=IFS_FS_CORRUPT;goto release;}
+    alloc_touch(v,pr,1);pp->dirty=1;
     if(directory){
         rc=alloc_release_logical(&t,tp,tr,0u);if(rc!=IFS_FS_OK)goto release;
         uint32_t links=alloc_u16(pr+26u);
@@ -1432,7 +1444,10 @@ static int alloc_resize_inode(CommonVolume *v,const IfsExt2Inode *inode,
     rc=alloc_inode(&t,inode->number,&ip,&raw);
     if(rc==IFS_FS_OK && alloc_u32(raw+112u))
         rc=IFS_FS_UNSUPPORTED;
-    if(rc==IFS_FS_OK){alloc_set_size_raw(raw,bytes);ip->dirty=1;rc=alloc_commit(&t);}
+    if(rc==IFS_FS_OK){
+        alloc_set_size_raw(raw,bytes);alloc_touch(v,raw,1);ip->dirty=1;
+        rc=alloc_commit(&t);
+    }
     alloc_release(&t);
     return rc;
 }
@@ -1671,7 +1686,8 @@ static int alloc_rename(void *volume,const char *old_path,const char *new_path)
         rc=alloc_inode(&t,destination_inode.number,&dp,&draw);
         if(rc!=IFS_FS_OK)goto release;
         if(!destination_directory && destination_inode.links_count>1u){
-            alloc_p16(draw+26u,destination_inode.links_count-1u);dp->dirty=1;
+            alloc_p16(draw+26u,destination_inode.links_count-1u);
+            alloc_touch(v,draw,0);dp->dirty=1;
             goto destination_done;
         }
         if(destination_directory){
@@ -1705,6 +1721,9 @@ static int alloc_rename(void *volume,const char *old_path,const char *new_path)
         if(rc!=IFS_FS_OK)goto release;
 destination_done:;
     }
+    alloc_touch(v,oraw,1);op->dirty=1;
+    alloc_touch(v,nraw,1);np->dirty=1;
+    alloc_touch(v,sraw,0);sp->dirty=1;
     rc=alloc_commit(&t);
 release:
     alloc_release(&t);
@@ -1755,7 +1774,7 @@ static int alloc_write_inode(CommonVolume *v,const IfsExt2Inode *inode,
         }
         if(rc==IFS_FS_OK){
             if(end>size)alloc_set_size_raw(raw,end);
-            ip->dirty=1;rc=alloc_commit(&t);
+            alloc_touch(v,raw,1);ip->dirty=1;rc=alloc_commit(&t);
         }
         alloc_release(&t);if(rc!=IFS_FS_OK)return rc;
         if(end>size)size=end;
@@ -3881,7 +3900,7 @@ static int metadata_symlink(void *volume,const char *path,const char *target)
     ip->dirty=1;
     rc=rename_insert_entry(&t,pp,praw,(uint32_t)parent.size,inode,7u,
                            name,length);
-    if(rc==IFS_FS_OK)rc=alloc_commit(&t);
+    if(rc==IFS_FS_OK){alloc_touch(v,praw,1);pp->dirty=1;rc=alloc_commit(&t);}
 release:
     alloc_release(&t);
 done:
@@ -3955,7 +3974,8 @@ static int metadata_hardlink(void *volume,const char *existing,
     rc=rename_insert_entry(&t,pp,praw,(uint32_t)parent.size,source.number,
                            dir_type,name,length);
     if(rc==IFS_FS_OK){
-        alloc_p16(sraw+26u,source.links_count+1u);sp->dirty=1;
+        alloc_p16(sraw+26u,source.links_count+1u);alloc_touch(v,sraw,0);sp->dirty=1;
+        alloc_touch(v,praw,1);pp->dirty=1;
         rc=alloc_commit(&t);
     }
 release:
