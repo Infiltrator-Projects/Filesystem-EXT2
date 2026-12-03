@@ -1624,7 +1624,11 @@ static int format_ext2(const IfsFsHostRuntimeV2 *h,uint32_t variant,
     /* A one-block group descriptor table holds up to 128 entries.
      * Refuse a short final group instead of rounding off its capacity. */
     if(count<4096u || count>128ull*FMT_BPG)return IFS_FS_UNSUPPORTED;
-    const uint32_t blocks=(uint32_t)count-EJ_BLOCKS;
+    /* Conventional ext2 owns the complete supplied block device.  Older
+     * provider releases shortened s_blocks_count and hid a private redo
+     * area after the filesystem; retain only the reader for recovering
+     * those existing volumes and never create that non-native layout. */
+    const uint32_t blocks=(uint32_t)count;
     const uint32_t groups=(blocks+FMT_BPG-1u)/FMT_BPG;
     const uint32_t tail=blocks-(groups-1u)*FMT_BPG;
     if(tail<=FMT_META+1u)return IFS_FS_UNSUPPORTED;
@@ -1725,8 +1729,6 @@ static int format_ext2(const IfsFsHostRuntimeV2 *h,uint32_t variant,
     }
     if(h->flush(h->context)!=0)return IFS_FS_IO_ERROR;
     fmt16(sb+90,0u);
-    /* Publish clean recovery headers before making the new filesystem visible. */
-    rc=ej_clear(h,blocks,uuid);if(rc!=IFS_FS_OK)return rc;
     rc=fmt_write(h,1024u,sb,sizeof(sb));
     if(rc!=IFS_FS_OK)return rc;
     if(h->flush(h->context)!=0) {
