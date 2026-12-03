@@ -3409,6 +3409,22 @@ static int acl_valid(const void *data,uint32_t bytes)
     }
     return cursor==end && state==4u;
 }
+static uint16_t acl_mode(const void *data,uint16_t mode)
+{
+    const uint8_t *cursor=(const uint8_t *)data+4u;
+    uint32_t owner=0u,group=0u,other=0u,mask=UINT32_MAX;
+    /* acl_valid already established the complete sequence; OTHER is last. */
+    for(;;){
+        uint32_t tag=alloc_u16(cursor),perm=alloc_u16(cursor+2u);
+        if(tag==1u)owner=perm;
+        else if(tag==4u)group=perm;
+        else if(tag==16u)mask=perm;
+        else if(tag==32u){other=perm;break;}
+        cursor+=(tag==2u || tag==8u)?8u:4u;
+    }
+    if(mask!=UINT32_MAX)group=mask;
+    return (uint16_t)((mode&~0777u)|(owner<<6u)|(group<<3u)|other);
+}
 static int metadata_change_xattr(void *volume,const char *path,const char *key,
                                  const void *data,uint32_t bytes,uint32_t flags,
                                  int remove)
@@ -3472,6 +3488,7 @@ static int metadata_change_xattr(void *volume,const char *path,const char *key,
         if(sectors>UINT32_MAX-8u){rc=IFS_FS_NO_SPACE;goto release;}
         alloc_p32(raw+28u,sectors+8u);
     }
+    if(!remove && index==2u)alloc_p16(raw,acl_mode(data,alloc_u16(raw)));
     if(v->host.realtime_ns){
         uint64_t now=v->host.realtime_ns(v->host.context)/UINT64_C(1000000000);
         if(now<=UINT32_MAX)alloc_p32(raw+12u,(uint32_t)now);
