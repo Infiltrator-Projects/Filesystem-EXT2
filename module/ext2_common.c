@@ -586,6 +586,8 @@ typedef struct {
 static int native_reloc_state(AllocTxn *t,uint16_t state);
 static int native_reloc_gdt(CommonVolume *v,const uint8_t gdt[ALLOC_BS]);
 static int native_reloc_super(CommonVolume *v,const uint8_t primary[ALLOC_BS]);
+static int native_reloc_transition(const AllocTxn *t,uint32_t block,
+                                   int before,int after);
 static uint32_t alloc_u16(const uint8_t *p)
 {return (uint32_t)p[0]|((uint32_t)p[1]<<8);}
 static uint32_t alloc_u32(const uint8_t *p)
@@ -644,40 +646,49 @@ static int alloc_commit(AllocTxn *t)
 {
     CommonVolume *v=t->v;
     const IfsFsHostRuntimeV2 *h=&v->host;
-    unsigned attempted=0;int rc=IFS_FS_OK;
+    int rc=IFS_FS_OK;
     if(t->blocks>v->media.fs.free_blocks ||
        t->inodes>v->media.fs.super.free_inodes_count)return IFS_FS_CORRUPT;
     rc=native_reloc_state(t,2u);
     if(rc!=IFS_FS_OK){v->mutation_fault=1;return rc;}
+    /* Replacement payload must be durable before ownership or an inode
+     * pointer can expose it. */
     for(unsigned i=0;i<t->count;++i) {
         AllocPatch *p=&t->patches[i];
-        if(!p->dirty)continue;
+        if(!p->dirty || !native_reloc_transition(t,p->number,0,1))continue;
         if(p->number==0u)alloc_p16(p->after+1024u+58u,2u);
         if(h->cancelled && h->cancelled(h->context)){rc=IFS_FS_BUSY;break;}
-        attempted=i+1u;
         rc=ifs_fs_host_write_bytes_v2(h,(uint64_t)p->number*ALLOC_BS,p->after,ALLOC_BS);
         if(rc!=IFS_FS_OK)break;
     }
-    if(rc==IFS_FS_OK){
-        for(unsigned i=0u;i<t->count;++i){
-            AllocPatch *p=&t->patches[i];
-            if(p->dirty && p->number==1u){
-                rc=native_reloc_gdt(v,p->after);break;
-            }
-        }
-        for(unsigned i=0u;rc==IFS_FS_OK && i<t->count;++i){
-            AllocPatch *p=&t->patches[i];
-            if(p->dirty && p->number==0u){
-                rc=native_reloc_super(v,p->after);break;
-            }
-        }
+    if(rc==IFS_FS_OK && h->flush(h->context)!=0)rc=IFS_FS_IO_ERROR;
+    /* Allocation maps and counters precede all newly reachable inode and
+     * directory pointers.  An interruption here can leak ownership, which
+     * native recovery reconstructs, but cannot expose unallocated data. */
+    for(unsigned i=0u;rc==IFS_FS_OK && i<t->count;++i){
+        AllocPatch *p=&t->patches[i];
+        if(!p->dirty || (p->number>1u && p->number%32768u!=2u &&
+                         p->number%32768u!=3u))continue;
+        if(p->number==0u)alloc_p16(p->after+1024u+58u,2u);
+        rc=ifs_fs_host_write_bytes_v2(h,(uint64_t)p->number*ALLOC_BS,p->after,ALLOC_BS);
+        if(rc!=IFS_FS_OK)break;
+        if(p->number==1u)rc=native_reloc_gdt(v,p->after);
+        if(p->number==0u)rc=native_reloc_super(v,p->after);
+    }
+    if(rc==IFS_FS_OK && h->flush(h->context)!=0)rc=IFS_FS_IO_ERROR;
+    for(unsigned i=0u;rc==IFS_FS_OK && i<t->count;++i){
+        AllocPatch *p=&t->patches[i];
+        if(!p->dirty || native_reloc_transition(t,p->number,0,1) ||
+           p->number<=1u || p->number%32768u==2u ||
+           p->number%32768u==3u)continue;
+        rc=ifs_fs_host_write_bytes_v2(h,(uint64_t)p->number*ALLOC_BS,p->after,ALLOC_BS);
     }
     if(rc==IFS_FS_OK && h->flush(h->context)!=0)rc=IFS_FS_IO_ERROR;
     if(rc==IFS_FS_OK)rc=native_reloc_state(t,1u);
     if(rc!=IFS_FS_OK) {
         int bad=0;
-        while(attempted) {
-            AllocPatch *p=&t->patches[--attempted];
+        for(unsigned i=0u;i<t->count;++i){
+            AllocPatch *p=&t->patches[i];
             if(p->dirty && ifs_fs_host_write_bytes_v2(h,(uint64_t)p->number*ALLOC_BS,
                                       p->before,ALLOC_BS)!=IFS_FS_OK)bad=1;
         }
@@ -1357,18 +1368,18 @@ static int reloc_snapshot(CommonVolume *v,RelocPlan **out,uint8_t **bitmap,
         for(uint32_t k=0;k<1024u;++k) {
             const uint32_t i=g*1024u+k;
             const int bit=reloc_bit(map,k);
-            if(bit!=(i<10u || reloc_bit(inodes,i))) {
+            if(!recovering && bit!=(i<10u || reloc_bit(inodes,i))) {
                 rc=IFS_FS_CORRUPT;goto done;
             }
-            if(!bit)++count;
+            if(!(i<10u || reloc_bit(inodes,i)))++count;
         }
-        if(count!=alloc_u16(gdt+g*32u+14u) ||
-           group_dirs[g]!=alloc_u16(gdt+g*32u+16u)){
+        if(!recovering && (count!=alloc_u16(gdt+g*32u+14u) ||
+           group_dirs[g]!=alloc_u16(gdt+g*32u+16u))){
             rc=IFS_FS_CORRUPT;goto done;
         }
         free_inodes+=count;
     }
-    if(free_inodes!=alloc_u32(sb+1024u+16u) ||
+    if((!recovering && free_inodes!=alloc_u32(sb+1024u+16u)) ||
        (!recovering && memcmp(used,owned,nb))) {
         rc=IFS_FS_CORRUPT;goto done;
     }
@@ -1384,16 +1395,28 @@ static int reloc_snapshot(CommonVolume *v,RelocPlan **out,uint8_t **bitmap,
             }
             rc=jwrite(&v->host,base+2u,map);if(rc!=IFS_FS_OK)goto done;
             alloc_p16(gdt+g*32u+12u,free_count);free_total+=free_count;
+            memset(map,0,sizeof(map));uint32_t free_inode_count=0u;
+            for(uint32_t k=0u;k<1024u;++k){
+                const uint32_t inode=g*1024u+k;
+                if(inode<10u || reloc_bit(inodes,inode))reloc_mark(map,k);
+                else ++free_inode_count;
+            }
+            rc=jwrite(&v->host,base+3u,map);if(rc!=IFS_FS_OK)goto done;
+            alloc_p16(gdt+g*32u+14u,free_inode_count);
+            alloc_p16(gdt+g*32u+16u,group_dirs[g]);
         }
         rc=jwrite(&v->host,1u,gdt);if(rc!=IFS_FS_OK)goto done;
         rc=native_reloc_gdt(v,gdt);if(rc!=IFS_FS_OK)goto done;
         alloc_p32(sb+1024u+12u,(uint32_t)free_total);
+        alloc_p32(sb+1024u+16u,(uint32_t)free_inodes);
         rc=jwrite(&v->host,0u,sb);if(rc!=IFS_FS_OK)goto done;
+        rc=native_reloc_super(v,sb);if(rc!=IFS_FS_OK)goto done;
         if(v->host.flush(v->host.context)!=0){rc=IFS_FS_IO_ERROR;goto done;}
         AllocTxn state={.v=v};rc=native_reloc_state(&state,1u);
         if(rc!=IFS_FS_OK)goto done;
         v->media.fs.free_blocks=free_total;
         v->media.fs.super.free_blocks_count=(uint32_t)free_total;
+        v->media.fs.super.free_inodes_count=(uint32_t)free_inodes;
         v->media.fs.state=1u;memcpy(used,owned,nb);
     }
     *out=p;*bitmap=used;p=NULL;used=NULL;rc=IFS_FS_OK;
