@@ -894,37 +894,53 @@ static int alloc_data(AllocTxn *t,AllocPatch *ip,uint8_t *raw,
     }
     return IFS_FS_CORRUPT;
 }
+static int alloc_parent(CommonVolume *v,const char *path,IfsExt2Inode *parent,
+                        const char **name,uint32_t *name_bytes,void *work)
+{
+    if(!path || path[0]!='/' || !path[1])return IFS_FS_INVALID;
+    size_t length=0u;while(length<4096u && path[length])++length;
+    if(length==4096u)return IFS_FS_INVALID;
+    const char *last=strrchr(path,'/');
+    if(!last || !last[1] || !strcmp(last+1,".") || !strcmp(last+1,".."))
+        return IFS_FS_INVALID;
+    size_t leaf=length-(size_t)(last+1-path);
+    if(!leaf || leaf>IFS_EXT2_MAX_NAME_LENGTH)return IFS_FS_INVALID;
+    char parent_path[4096];size_t prefix=(size_t)(last-path);
+    if(!prefix){parent_path[0]='/';parent_path[1]=0;}
+    else {memcpy(parent_path,path,prefix);parent_path[prefix]=0;}
+    int rc=resolve(v,parent_path,parent,NULL,NULL,work);if(rc!=IFS_FS_OK)return rc;
+    if(ifs_ext2_inode_type(parent)!=IFS_EXT2_NODE_DIRECTORY)return IFS_FS_INVALID;
+    *name=last+1;*name_bytes=(uint32_t)leaf;return IFS_FS_OK;
+}
 static int alloc_create(void *volume,const char *path,uint32_t type)
 {
     CommonVolume *v=session_lookup(volume);
     int rc=alloc_profile(v);if(rc!=IFS_FS_OK)return rc;
     if(v->reloc_plan)return IFS_FS_BUSY;
-    if(type!=IFS_FS_ENTRY_FILE || !path || path[0]!='/' || !path[1] ||
-       strchr(path+1,'/') || !strcmp(path,"/.") || !strcmp(path,"/.."))
-        return IFS_FS_UNSUPPORTED;
-    size_t len=strlen(path+1);if(len>255u)return IFS_FS_INVALID;
+    if(type!=IFS_FS_ENTRY_FILE)return IFS_FS_UNSUPPORTED;
     void *work=scratch(v);if(!work)return IFS_FS_NO_MEMORY;
-    IfsExt2Inode found,root;
-    rc=resolve(v,path,&found,NULL,NULL,work);
-    if(rc==IFS_FS_OK){rc=IFS_FS_EXISTS;goto done;}
-    if(rc!=IFS_FS_NOT_FOUND)goto done;
-    rc=status(engine()->root(&v->media,&root,work,ALLOC_BS));
-    if(rc!=IFS_FS_OK)goto done;
-    if(root.flags || !root.size || root.size%ALLOC_BS || root.size>UINT32_MAX) {
+    IfsExt2Inode found,parent;const char *name=NULL;uint32_t len=0u;
+    rc=alloc_parent(v,path,&parent,&name,&len,work);if(rc!=IFS_FS_OK)goto done;
+    IfsExt2Status lookup=engine()->lookup(&v->media,parent.number,name,len,
+                                          &found,work,ALLOC_BS);
+    if(lookup==IFS_EXT2_OK){rc=IFS_FS_EXISTS;goto done;}
+    if(lookup!=IFS_EXT2_ERROR_NOT_FOUND){rc=status(lookup);goto done;}
+    if(parent.flags || !parent.size || parent.size%ALLOC_BS ||
+       parent.size>UINT32_MAX) {
         rc=IFS_FS_UNSUPPORTED;goto done;
     }
     AllocTxn t={.v=v,.hint=v->allocation_hint};
     AllocPatch *rp,*fp,*dp=NULL;uint8_t *rr,*fr;uint32_t ino;
-    rc=alloc_inode(&t,2u,&rp,&rr);if(rc!=IFS_FS_OK)goto release;
+    rc=alloc_inode(&t,parent.number,&rp,&rr);if(rc!=IFS_FS_OK)goto release;
     rc=alloc_new(&t,1,&ino);if(rc!=IFS_FS_OK)goto release;
     rc=alloc_inode(&t,ino,&fp,&fr);if(rc!=IFS_FS_OK)goto release;
     memset(fr,0,256u);alloc_p16(fr,0100644u);alloc_p16(fr+26,1u);fp->dirty=1;
     uint32_t at=0,rec=0;
-    /* A root-directory insertion reuses a validated record's slack.
+    /* A directory insertion reuses a validated record's slack.
      * If none fits, append one native directory block. */
-    for(uint32_t logical=0;logical<root.size/ALLOC_BS && !rec;++logical) {
+    for(uint32_t logical=0;logical<parent.size/ALLOC_BS && !rec;++logical) {
         uint64_t physical;int hole;
-        rc=status(ifs_ext2_map_file_block(&v->media.fs,&root,logical,&physical,
+        rc=status(ifs_ext2_map_file_block(&v->media.fs,&parent,logical,&physical,
                                         &hole,work,ALLOC_BS));
         if(rc!=IFS_FS_OK || hole || physical>UINT32_MAX) {
             if(rc==IFS_FS_OK)rc=IFS_FS_CORRUPT;
@@ -946,14 +962,14 @@ static int alloc_create(void *volume,const char *path,uint32_t type)
         }
     }
     if(!rec) {
-        rc=alloc_data(&t,rp,rr,(uint32_t)(root.size/ALLOC_BS),&dp);
+        rc=alloc_data(&t,rp,rr,(uint32_t)(parent.size/ALLOC_BS),&dp);
         if(rc!=IFS_FS_OK)goto release;
-        alloc_p32(rr+4,(uint32_t)root.size+ALLOC_BS);rp->dirty=1;
+        alloc_p32(rr+4,(uint32_t)parent.size+ALLOC_BS);rp->dirty=1;
         at=0;rec=ALLOC_BS;
     }
     uint8_t *d=dp->after+at;memset(d,0,rec);
     alloc_p32(d,ino);alloc_p16(d+4,rec);d[6]=(uint8_t)len;d[7]=1u;
-    memcpy(d+8,path+1,len);dp->dirty=1;
+    memcpy(d+8,name,len);dp->dirty=1;
     rc=alloc_commit(&t);
 release:
     alloc_release(&t);
