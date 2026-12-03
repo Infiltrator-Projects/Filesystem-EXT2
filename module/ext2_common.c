@@ -1868,6 +1868,7 @@ typedef struct {
     uint32_t inode,blocks,target,reserve;
     uint64_t size;
     unsigned char digest[32];
+    int sparse;
 } RelocFile;
 typedef struct {
     RelocFile *files;
@@ -1914,10 +1915,19 @@ static int reloc_claim(RelocScan *s,uint32_t n)
  * Every pointer outside the logical file length must be zero. This prevents
  * moving an ambiguous or cross-linked allocation, even on a corrupt image. */
 static int reloc_tree(RelocScan *s,uint32_t n,unsigned depth,uint64_t need,
-                      EVP_MD_CTX *md,uint32_t *count)
+                      int holes,EVP_MD_CTX *md,uint32_t *count)
 {
     if(!need)return n?IFS_FS_CORRUPT:IFS_FS_OK;
-    if(!n || reloc_cancel(s->v))return n?IFS_FS_BUSY:IFS_FS_UNSUPPORTED;
+    if(reloc_cancel(s->v))return IFS_FS_BUSY;
+    if(!n){
+        if(!holes)return IFS_FS_UNSUPPORTED;
+        if(md){
+            static const uint8_t zero[ALLOC_BS]={0};
+            for(uint64_t i=0u;i<need;++i)
+                if(EVP_DigestUpdate(md,zero,sizeof(zero))!=1)return IFS_FS_IO_ERROR;
+        }
+        return IFS_FS_OK;
+    }
     int rc=reloc_claim(s,n);if(rc!=IFS_FS_OK)return rc;
     ++*count;
     uint8_t block[ALLOC_BS];
@@ -1931,7 +1941,7 @@ static int reloc_tree(RelocScan *s,uint32_t n,unsigned depth,uint64_t need,
     for(unsigned i=1;i<depth;++i)span*=1024u;
     for(unsigned i=0;i<1024u;++i) {
         const uint64_t take=need<span?need:span;
-        rc=reloc_tree(s,alloc_u32(block+4u*i),depth-1u,take,md,count);
+        rc=reloc_tree(s,alloc_u32(block+4u*i),depth-1u,take,holes,md,count);
         if(rc!=IFS_FS_OK)return rc;
         need-=take;
     }
@@ -1939,7 +1949,7 @@ static int reloc_tree(RelocScan *s,uint32_t n,unsigned depth,uint64_t need,
 }
 static int reloc_inode(RelocScan *s,const IfsExt2Inode *inode,RelocFile *file)
 {
-    if(inode->flags || inode->size>UINT32_MAX)return IFS_FS_UNSUPPORTED;
+    if(inode->flags)return IFS_FS_UNSUPPORTED;
     const uint32_t n=inode->number;
     if(!n || n>s->v->media.fs.total_inodes ||
        reloc_bit(s->inodes,n-1u))return IFS_FS_CORRUPT;
@@ -1978,7 +1988,8 @@ static int reloc_inode(RelocScan *s,const IfsExt2Inode *inode,RelocFile *file)
         uint64_t span=1u;
         for(unsigned j=0;j<depth;++j)span*=1024u;
         const uint64_t take=left<span?left:span;
-        rc=reloc_tree(s,alloc_u32(raw+40u+4u*i),depth,take,md,&count);
+        rc=reloc_tree(s,alloc_u32(raw+40u+4u*i),depth,take,
+                      type!=IFS_EXT2_NODE_DIRECTORY,md,&count);
         if(rc!=IFS_FS_OK)goto done;
         left-=take;
     }
@@ -1988,7 +1999,16 @@ static int reloc_inode(RelocScan *s,const IfsExt2Inode *inode,RelocFile *file)
     if(file) {
         unsigned length=0;
         file->inode=n;file->size=inode->size;
-        file->blocks=(uint32_t)((inode->size+ALLOC_BS-1u)/ALLOC_BS);
+        uint64_t blocks=(inode->size+ALLOC_BS-1u)/ALLOC_BS;
+        if(blocks>UINT32_MAX){rc=IFS_FS_UNSUPPORTED;goto done;}
+        file->blocks=(uint32_t)blocks;
+        for(uint32_t logical=0u;logical<file->blocks;++logical){
+            ifs_ext2_u64 physical=0u;int hole=0;
+            IfsExt2Status map=ifs_ext2_map_file_block(&s->v->media.fs,inode,
+                                logical,&physical,&hole,s->scratch,ALLOC_BS);
+            if(map!=IFS_EXT2_OK){rc=status(map);goto done;}
+            if(hole){file->sparse=1;break;}
+        }
         if(EVP_DigestFinal_ex(md,file->digest,&length)!=1 || length!=32u)
             rc=IFS_FS_IO_ERROR;
     }
@@ -2275,6 +2295,7 @@ static int reloc_plan(void *volume,const char *path,uint32_t policy,void **out)
     for(uint32_t i=0;i<p->count;++i) {
         RelocFile *f=&p->files[i];
         if(!f->blocks)continue;
+        if(f->sparse){rc=IFS_FS_UNSUPPORTED;goto done;}
         f->reserve=policy?(f->blocks+9u)/10u:0u;
         const uint32_t need=f->blocks+f->reserve;
         uint32_t run=0;
