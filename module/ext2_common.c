@@ -1791,12 +1791,77 @@ static int handles_sync(void *volume,void *opaque,uint32_t flags)
     if(rc==IFS_FS_OK)rc=v->host.flush(v->host.context)==0?IFS_FS_OK:IFS_FS_IO_ERROR;
     unscratch(v,work);return v2_leave_operation(rc);
 }
+#define EXT2_CURSOR_MAGIC UINT64_C(0x4558543244495243)
+typedef struct {
+    uint64_t magic;
+    uintptr_t owner;
+    uint32_t inode,generation,index;
+} Ext2DirectoryCursor;
+static int handles_open_dir(void *volume,const char *path,void **out)
+{
+    if(out)*out=NULL;
+    if(!out || !path)return IFS_FS_INVALID;
+    if(!v2_enter_operation())return IFS_FS_BUSY;
+    CommonVolume *v=session_lookup(volume);if(!valid(v))return v2_leave_operation(IFS_FS_INVALID);
+    void *work=scratch(v);if(!work)return v2_leave_operation(IFS_FS_NO_MEMORY);
+    IfsExt2Inode inode;int rc=resolve(v,path,&inode,NULL,NULL,work);
+    if(rc==IFS_FS_OK && ifs_ext2_inode_type(&inode)!=IFS_EXT2_NODE_DIRECTORY)
+        rc=IFS_FS_INVALID;
+    if(rc==IFS_FS_OK && v->open_handles==UINT32_MAX)rc=IFS_FS_NO_MEMORY;
+    if(rc==IFS_FS_OK){
+        Ext2DirectoryCursor *cursor=v->host.allocate(v->host.context,sizeof(*cursor));
+        if(!cursor)rc=IFS_FS_NO_MEMORY;
+        else{
+            *cursor=(Ext2DirectoryCursor){.magic=EXT2_CURSOR_MAGIC,
+                .owner=(uintptr_t)volume,.inode=inode.number,
+                .generation=inode.generation};
+            ++v->open_handles;*out=cursor;
+        }
+    }
+    unscratch(v,work);return v2_leave_operation(rc);
+}
+static int handles_next_dir(void *volume,void *opaque,IfsFsEntryV2 *entry)
+{
+    if(!entry)return IFS_FS_INVALID;
+    if(!v2_enter_operation())return IFS_FS_BUSY;
+    CommonVolume *v=session_lookup(volume);Ext2DirectoryCursor *cursor=opaque;
+    if(!valid(v) || !cursor || cursor->magic!=EXT2_CURSOR_MAGIC ||
+       cursor->owner!=(uintptr_t)volume)return v2_leave_operation(IFS_FS_INVALID);
+    void *work=scratch(v),*lookup=scratch(v);int rc=IFS_FS_NO_MEMORY;
+    if(!work || !lookup)goto done;
+    IfsExt2Inode inode;
+    rc=status(ifs_ext2_read_inode(&v->media.fs,cursor->inode,&inode,work,ALLOC_BS));
+    if(rc!=IFS_FS_OK)goto done;
+    if(inode.generation!=cursor->generation ||
+       ifs_ext2_inode_type(&inode)!=IFS_EXT2_NODE_DIRECTORY){rc=IFS_FS_INVALID;goto done;}
+    EnumerateState state={.volume=v,.entry=entry,.skip=cursor->index,
+                          .lookup_scratch=lookup,.result=IFS_FS_END};
+    IfsExt2Status st=ifs_ext2_iterate_directory(&v->media.fs,&inode,
+                              enumerate_callback,&state,work,ALLOC_BS);
+    if(state.found && st==IFS_EXT2_STOP){rc=state.result;if(rc==IFS_FS_OK)++cursor->index;}
+    else if(st==IFS_EXT2_OK)rc=IFS_FS_END;
+    else rc=status(st);
+done:
+    unscratch(v,lookup);unscratch(v,work);return v2_leave_operation(rc);
+}
+static int handles_close_dir(void *volume,void *opaque)
+{
+    if(!v2_enter_operation())return IFS_FS_BUSY;
+    CommonVolume *v=session_lookup(volume);Ext2DirectoryCursor *cursor=opaque;
+    if(!mounted_session(v) || !cursor || cursor->magic!=EXT2_CURSOR_MAGIC ||
+       cursor->owner!=(uintptr_t)volume || !v->open_handles)
+        return v2_leave_operation(IFS_FS_INVALID);
+    cursor->magic=0u;--v->open_handles;v->host.release(v->host.context,cursor);
+    return v2_leave_operation(IFS_FS_OK);
+}
 static const IfsFsHandlesV2 handles_group={
     .header={IFS_FS_GROUP_ABI_V2,sizeof(IfsFsHandlesV2),IFS_FS_GROUP_HANDLES,0u,
              IFS_FS_HANDLE_OPEN|IFS_FS_HANDLE_READ|IFS_FS_HANDLE_WRITE|
-             IFS_FS_HANDLE_RESIZE|IFS_FS_HANDLE_SYNC},
+             IFS_FS_HANDLE_RESIZE|IFS_FS_HANDLE_SYNC|IFS_FS_HANDLE_DIR},
     .open=handles_open,.close=handles_close,.pread=handles_pread,
-    .pwrite=handles_pwrite,.resize=handles_resize,.sync=handles_sync
+    .pwrite=handles_pwrite,.resize=handles_resize,.sync=handles_sync,
+    .open_dir=handles_open_dir,.next_dir=handles_next_dir,
+    .close_dir=handles_close_dir
 };
 
 typedef struct {
