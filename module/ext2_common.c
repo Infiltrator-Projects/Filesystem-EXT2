@@ -2951,11 +2951,13 @@ static int metadata_get(void *volume,const char *path,IfsFsMetadataV2 *out)
         *out=(IfsFsMetadataV2){.structure_bytes=sizeof(*out),
             .mask=IFS_FS_METADATA_MODIFIED|IFS_FS_METADATA_ACCESSED|
                   IFS_FS_METADATA_CHANGED|IFS_FS_METADATA_MODE|
-                  IFS_FS_METADATA_OWNER|IFS_FS_METADATA_GROUP,
+                  IFS_FS_METADATA_OWNER|IFS_FS_METADATA_GROUP|
+                  IFS_FS_METADATA_ATTRIBUTES,
             .modified_ns=(int64_t)inode.modification_time*INT64_C(1000000000),
             .accessed_ns=(int64_t)inode.access_time*INT64_C(1000000000),
             .changed_ns=(int64_t)inode.change_time*INT64_C(1000000000),
-            .mode=inode.mode,.owner=inode.uid,.group=inode.gid};
+            .mode=inode.mode,.owner=inode.uid,.group=inode.gid,
+            .attributes=inode.flags};
     }
     unscratch(v,work);
     return v2_leave_operation(rc);
@@ -2972,7 +2974,7 @@ static int metadata_set(void *volume,const char *path,const IfsFsMetadataV2 *in)
     if(!in || in->structure_bytes<sizeof(*in))return IFS_FS_INVALID;
     const uint32_t supported=IFS_FS_METADATA_MODIFIED|IFS_FS_METADATA_ACCESSED|
         IFS_FS_METADATA_CHANGED|IFS_FS_METADATA_MODE|IFS_FS_METADATA_OWNER|
-        IFS_FS_METADATA_GROUP;
+        IFS_FS_METADATA_GROUP|IFS_FS_METADATA_ATTRIBUTES;
     if(!in->mask || (in->mask&~supported))return IFS_FS_UNSUPPORTED;
     if(!v2_enter_operation())return IFS_FS_BUSY;
     CommonVolume *v=session_lookup(volume);int rc=alloc_profile(v);
@@ -3007,6 +3009,7 @@ static int metadata_set(void *volume,const char *path,const IfsFsMetadataV2 *in)
     if(in->mask&IFS_FS_METADATA_GROUP){
         alloc_p16(raw+24u,in->group);alloc_p16(raw+122u,in->group>>16);
     }
+    if(in->mask&IFS_FS_METADATA_ATTRIBUTES)alloc_p32(raw+32u,in->attributes);
     ip->dirty=1;rc=alloc_commit(&t);
 release:
     alloc_release(&t);
