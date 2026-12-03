@@ -2721,20 +2721,24 @@ static int extent_map(void *volume,const char *path,uint64_t first_extent,
         IfsExt2Status st=ifs_ext2_map_file_block(&v->media.fs,&inode,
             (ifs_ext2_u32)logical,&physical,&hole,work,(uint32_t)unit);
         if(st!=IFS_EXT2_OK){rc=status(st);goto done;}
+        const uint64_t off=logical*unit;
+        const uint64_t bytes=inode.size-off<unit?inode.size-off:unit;
         if(hole){
             if(type==IFS_EXT2_NODE_DIRECTORY){rc=IFS_FS_CORRUPT;goto done;}
+            if((run.flags&IFS_FS_EXTENT_HOLE) &&
+               run.logical_offset+run.length==off){run.length+=bytes;continue;}
             emit_map_run(&run,first_extent,&index,extents,capacity,&count);
-            run=(IfsFsExtentV2){0};continue;
+            run=(IfsFsExtentV2){.logical_offset=off,.length=bytes,
+                                .flags=IFS_FS_EXTENT_HOLE};continue;
         }
         st=ifs_ext2_validate_allocated_data_block(&v->media.fs,physical,work,(uint32_t)unit);
         if(st!=IFS_EXT2_OK){rc=status(st);goto done;}
         if(physical>UINT64_MAX/unit){rc=IFS_FS_CORRUPT;goto done;}
-        const uint64_t off=logical*unit,at=physical*unit;
-        const uint64_t bytes=inode.size-off<unit?inode.size-off:unit;
+        const uint64_t at=physical*unit;
         if(at>v->host.volume_bytes || bytes>v->host.volume_bytes-at){
             rc=IFS_FS_CORRUPT;goto done;
         }
-        if(run.length && run.logical_offset+run.length==off &&
+        if(run.length && !run.flags && run.logical_offset+run.length==off &&
            run.physical_offset+run.length==at){
             run.length+=bytes;continue;
         }
