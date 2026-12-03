@@ -1943,19 +1943,51 @@ static int volume_label(void *mounted,char *out,uint32_t capacity,uint32_t *byte
     *bytes=length;
     return v2_leave_operation(IFS_FS_OK);
 }
+#if !defined(IFS_EXT2_FIRMWARE_BUILD)
+static int volume_set_label(void *mounted,const char *label)
+{
+    if(!v2_enter_operation())return IFS_FS_BUSY;
+    CommonVolume *v=session_lookup(mounted);int rc=alloc_profile(v);
+    if(rc!=IFS_FS_OK || !label){
+        if(rc==IFS_FS_OK)rc=IFS_FS_INVALID;
+        return v2_leave_operation(rc);
+    }
+    if(v->reloc_plan)return v2_leave_operation(IFS_FS_BUSY);
+    size_t length=0u;while(length<=16u && label[length])++length;
+    if(length>16u)return v2_leave_operation(IFS_FS_INVALID);
+    uint8_t raw[1024u];AllocTxn state={.v=v};
+    rc=native_reloc_state(&state,2u);if(rc!=IFS_FS_OK)goto fault;
+    for(uint32_t pass=v->media.fs.group_count;pass>0u;--pass){
+        uint32_t group=pass-1u;
+        uint64_t at=group?(uint64_t)group*32768u*ALLOC_BS:1024u;
+        rc=ifs_fs_host_read_bytes_v2(&v->host,at,raw,sizeof(raw));
+        if(rc!=IFS_FS_OK)goto fault;
+        memset(raw+120u,0,16u);memcpy(raw+120u,label,length);
+        rc=ifs_fs_host_write_bytes_v2(&v->host,at,raw,sizeof(raw));
+        if(rc!=IFS_FS_OK)goto fault;
+    }
+    if(v->host.flush(v->host.context)!=0){rc=IFS_FS_IO_ERROR;goto fault;}
+    rc=native_reloc_state(&state,1u);if(rc!=IFS_FS_OK)goto fault;
+    memset(v->media.fs.label,0,sizeof(v->media.fs.label));
+    memcpy(v->media.fs.label,label,length);
+    return v2_leave_operation(IFS_FS_OK);
+fault:
+    v->mutation_fault=1;return v2_leave_operation(rc);
+}
+#endif
 
 static const IfsFsVolumeOpsV2 volume_group = {
     .header = { IFS_FS_GROUP_ABI_V2, sizeof(IfsFsVolumeOpsV2),
         IFS_FS_GROUP_VOLUME, 0u, IFS_FS_VOLUME_QUERY | IFS_FS_VOLUME_SYNC | IFS_FS_VOLUME_LABEL_GET
 #if !defined(IFS_EXT2_FIRMWARE_BUILD)
-        | IFS_FS_VOLUME_FORMAT
+        | IFS_FS_VOLUME_FORMAT | IFS_FS_VOLUME_LABEL_SET
 #endif
     },
     .query = guarded_volume_query,
     .label = volume_label,
     .sync = guarded_volume_sync
 #if !defined(IFS_EXT2_FIRMWARE_BUILD)
-    , .format = guarded_format_ext2
+    , .format = guarded_format_ext2, .set_label = volume_set_label
 #endif
 };
 /* Hosted CORE supports bounded file creation and append allocation;
