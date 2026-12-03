@@ -667,15 +667,87 @@ static int alloc_commit(AllocTxn *t)
     v->allocation_hint=t->hint;
     return IFS_FS_OK;
 }
-/* Relocation preserves total allocation and commits through the native redo
- * area, never through the ordinary append allocator's rollback path. */
+static int native_reloc_state(AllocTxn *t,uint16_t state)
+{
+    const IfsFsHostRuntimeV2 *h=&t->v->host;
+    uint8_t raw[1024u];
+    for(uint32_t g=0u;g<t->v->media.fs.group_count;++g){
+        uint64_t at=g?(uint64_t)g*32768u*ALLOC_BS:1024u;
+        int rc=ifs_fs_host_read_bytes_v2(h,at,raw,sizeof(raw));
+        if(rc!=IFS_FS_OK)return rc;
+        alloc_p16(raw+58u,state);
+        rc=ifs_fs_host_write_bytes_v2(h,at,raw,sizeof(raw));
+        if(rc!=IFS_FS_OK)return rc;
+    }
+    return h->flush(h->context)==0?IFS_FS_OK:IFS_FS_IO_ERROR;
+}
+static int native_reloc_transition(const AllocTxn *t,uint32_t block,
+                                   int before,int after)
+{
+    const uint32_t bitmap=block/32768u*32768u+2u,bit=block%32768u;
+    for(unsigned i=0u;i<t->count;++i){
+        const AllocPatch *p=&t->patches[i];
+        if(p->number!=bitmap)continue;
+        int a=(p->before[bit/8u]&(1u<<(bit%8u)))!=0u;
+        int b=(p->after[bit/8u]&(1u<<(bit%8u)))!=0u;
+        return a==before && b==after;
+    }
+    return 0;
+}
+/* Conventional ext2 has no journal.  Publish replacement data before a
+ * union allocation bitmap, then publish inode/indirect references, and
+ * retire source ownership last.  The native ERROR state remains visible
+ * across interruption until recovery reconstructs ownership. */
+static int native_reloc_commit(AllocTxn *t)
+{
+    CommonVolume *v=t->v;const IfsFsHostRuntimeV2 *h=&v->host;
+    uint8_t both[ALLOC_BS];int rc=native_reloc_state(t,2u);
+    if(rc!=IFS_FS_OK)goto fail;
+    for(unsigned i=0u;i<t->count;++i){
+        AllocPatch *p=&t->patches[i];
+        if(!p->dirty || !native_reloc_transition(t,p->number,0,1))continue;
+        rc=ifs_fs_host_write_bytes_v2(h,(uint64_t)p->number*ALLOC_BS,p->after,ALLOC_BS);
+        if(rc!=IFS_FS_OK)goto fail;
+    }
+    for(unsigned i=0u;i<t->count;++i){
+        AllocPatch *p=&t->patches[i];
+        if(!p->dirty || p->number%32768u!=2u)continue;
+        for(uint32_t n=0u;n<ALLOC_BS;++n)both[n]=p->before[n]|p->after[n];
+        rc=ifs_fs_host_write_bytes_v2(h,(uint64_t)p->number*ALLOC_BS,both,ALLOC_BS);
+        if(rc!=IFS_FS_OK)goto fail;
+    }
+    if(h->flush(h->context)!=0){rc=IFS_FS_IO_ERROR;goto fail;}
+    for(unsigned i=0u;i<t->count;++i){
+        AllocPatch *p=&t->patches[i];
+        if(!p->dirty || p->number==1u || p->number%32768u==2u ||
+           native_reloc_transition(t,p->number,0,1))continue;
+        rc=ifs_fs_host_write_bytes_v2(h,(uint64_t)p->number*ALLOC_BS,p->after,ALLOC_BS);
+        if(rc!=IFS_FS_OK)goto fail;
+    }
+    if(h->flush(h->context)!=0){rc=IFS_FS_IO_ERROR;goto fail;}
+    for(unsigned i=0u;i<t->count;++i){
+        AllocPatch *p=&t->patches[i];
+        if(!p->dirty || (p->number!=1u && p->number%32768u!=2u))continue;
+        rc=ifs_fs_host_write_bytes_v2(h,(uint64_t)p->number*ALLOC_BS,p->after,ALLOC_BS);
+        if(rc!=IFS_FS_OK)goto fail;
+    }
+    if(h->flush(h->context)!=0){rc=IFS_FS_IO_ERROR;goto fail;}
+    rc=native_reloc_state(t,1u);if(rc!=IFS_FS_OK)goto fail;
+    return IFS_FS_OK;
+fail:
+    v->mutation_fault=1;return rc;
+}
+/* Legacy volumes keep their UUID-bound redo replay so an older interrupted
+ * transaction can be completed; conventional volumes use native ordering. */
 static int ej_commit(AllocTxn *t)
 {
     CommonVolume *v=t->v;
     const IfsFsHostRuntimeV2 *h=&v->host;
     uint8_t sb[EJ_BS],header[EJ_BS];uint32_t total=0u,count=0u;
     if(t->blocks || t->inodes)return IFS_FS_CORRUPT;
-    int rc=ej_load(h,sb,header,&total);if(rc!=IFS_FS_OK)return rc;
+    int rc=ej_load(h,sb,header,&total);
+    if(rc==IFS_FS_NOT_FOUND)return native_reloc_commit(t);
+    if(rc!=IFS_FS_OK)return rc;
     if(ej_u32(header+12u))return IFS_FS_CORRUPT;
     for(unsigned i=0u;i<t->count;++i)if(t->patches[i].dirty)++count;
     rc=ej_header(header,total,sb+1024u+104u,count);if(rc!=IFS_FS_OK)return rc;
