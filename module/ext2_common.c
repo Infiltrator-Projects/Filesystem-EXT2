@@ -1039,6 +1039,22 @@ static int alloc_release_logical(AllocTxn *t,AllocPatch *ip,uint8_t *raw,
     }
     return IFS_FS_OK;
 }
+static int alloc_lookup_logical(AllocTxn *t,AllocPatch *ip,uint8_t *raw,
+                                uint32_t logical,AllocPatch **out)
+{
+    IfsExt2BlockPath path;
+    if(ifs_ext2_block_to_path(ALLOC_BS,logical,&path)!=IFS_EXT2_OK ||
+       !path.depth || path.depth>4u)return IFS_FS_UNSUPPORTED;
+    AllocPatch *owner=ip;uint8_t *ptr=raw+40u+4u*path.offsets[0];
+    *out=NULL;
+    for(unsigned level=0u;level<path.depth;++level){
+        uint32_t n=alloc_u32(ptr);if(!n)return IFS_FS_OK;
+        AllocPatch *block;int rc=alloc_checked(t,n,&block);if(rc!=IFS_FS_OK)return rc;
+        if(level+1u==path.depth){*out=block;return IFS_FS_OK;}
+        owner=block;ptr=owner->after+4u*path.offsets[level+1u];
+    }
+    return IFS_FS_CORRUPT;
+}
 static int alloc_shrink_inode(CommonVolume *v,uint32_t number,uint32_t minimum)
 {
     for(;;){
@@ -1059,6 +1075,15 @@ static int alloc_shrink_inode(CommonVolume *v,uint32_t number,uint32_t minimum)
         }
         if(rc==IFS_FS_OK){
             uint32_t left=blocks-take;
+            if(left==floor && minimum%ALLOC_BS){
+                AllocPatch *tail=NULL;
+                rc=alloc_lookup_logical(&t,ip,raw,floor-1u,&tail);
+                if(rc==IFS_FS_OK && tail){
+                    memset(tail->after+minimum%ALLOC_BS,0,
+                           ALLOC_BS-minimum%ALLOC_BS);tail->dirty=1;
+                }
+            }
+            if(rc!=IFS_FS_OK){alloc_release(&t);return rc;}
             alloc_p32(raw+4u,left==floor?minimum:left*ALLOC_BS);ip->dirty=1;
             rc=alloc_commit(&t);
         }
@@ -1290,6 +1315,33 @@ static int guarded_alloc_remove(void *volume,const char *path)
 {
     if(!v2_enter_operation())return IFS_FS_BUSY;
     return v2_leave_operation(alloc_remove(volume,path));
+}
+static int alloc_truncate(void *volume,const char *path,uint64_t bytes)
+{
+    CommonVolume *v=session_lookup(volume);
+    int rc=alloc_profile(v);if(rc!=IFS_FS_OK)return rc;
+    if(v->reloc_plan)return IFS_FS_BUSY;
+    if(bytes>UINT32_MAX)return IFS_FS_UNSUPPORTED;
+    void *work=scratch(v);if(!work)return IFS_FS_NO_MEMORY;
+    IfsExt2Inode inode;
+    rc=resolve(v,path,&inode,NULL,NULL,work);if(rc!=IFS_FS_OK)goto done;
+    if(ifs_ext2_inode_type(&inode)!=IFS_EXT2_NODE_REGULAR || inode.flags ||
+       inode.size>UINT32_MAX){rc=IFS_FS_UNSUPPORTED;goto done;}
+    if(bytes<inode.size){rc=alloc_shrink_inode(v,inode.number,(uint32_t)bytes);goto done;}
+    if(bytes==inode.size){rc=IFS_FS_OK;goto done;}
+    AllocTxn t={.v=v,.hint=v->allocation_hint};AllocPatch *ip;uint8_t *raw;
+    rc=alloc_inode(&t,inode.number,&ip,&raw);
+    if(rc==IFS_FS_OK && (alloc_u32(raw+104u) || alloc_u32(raw+108u) ||
+                        alloc_u32(raw+112u)))rc=IFS_FS_UNSUPPORTED;
+    if(rc==IFS_FS_OK){alloc_p32(raw+4u,(uint32_t)bytes);ip->dirty=1;rc=alloc_commit(&t);}
+    alloc_release(&t);
+done:
+    unscratch(v,work);return rc;
+}
+static int guarded_alloc_truncate(void *volume,const char *path,uint64_t bytes)
+{
+    if(!v2_enter_operation())return IFS_FS_BUSY;
+    return v2_leave_operation(alloc_truncate(volume,path,bytes));
 }
 static int alloc_append(void *volume,const char *path,uint64_t pos,
                        const void *data,uint32_t length)
@@ -2019,7 +2071,7 @@ static const IfsFsDefragOpsV2 defrag_group = {
 };
 
 /* Volume accounting includes committed native allocation changes.
- * Truncate and repair remain unadvertised. */
+ * Repair remains unadvertised. */
 static int volume_query(void *mounted, IfsFsVolumeInfoV2 *out)
 {
     CommonVolume *v = session_lookup(mounted);
@@ -2282,7 +2334,7 @@ static const IfsFsVolumeOpsV2 volume_group = {
     , .format = guarded_format_ext2, .set_label = volume_set_label
 #endif
 };
-/* Hosted CORE supports native creation, append allocation and removal;
+/* Hosted CORE supports native creation, append, truncate and removal;
  * the firmware descriptor retains its read-only contract. */
 static const IfsFsCoreOpsV2 core_group = {
     .header = {IFS_FS_GROUP_ABI_V2, sizeof(IfsFsCoreOpsV2),
@@ -2293,7 +2345,7 @@ static const IfsFsCoreOpsV2 core_group = {
         IFS_FS_CORE_READ},
 #else
         IFS_FS_CORE_READ | IFS_FS_CORE_WRITE | IFS_FS_CORE_CREATE |
-        IFS_FS_CORE_REMOVE},
+        IFS_FS_CORE_REMOVE | IFS_FS_CORE_TRUNCATE},
 #endif
     .probe = guarded_probe,
     .mount = guarded_mount,
@@ -2304,7 +2356,8 @@ static const IfsFsCoreOpsV2 core_group = {
 #if !defined(IFS_EXT2_FIRMWARE_BUILD)
     .write = guarded_write_file,
     .create = guarded_alloc_create,
-    .remove = guarded_alloc_remove
+    .remove = guarded_alloc_remove,
+    .truncate = guarded_alloc_truncate
 #endif
 };
 /* Expose classic access, modification and status-change times. EXT2 has no
