@@ -917,7 +917,8 @@ static int alloc_create(void *volume,const char *path,uint32_t type)
     CommonVolume *v=session_lookup(volume);
     int rc=alloc_profile(v);if(rc!=IFS_FS_OK)return rc;
     if(v->reloc_plan)return IFS_FS_BUSY;
-    if(type!=IFS_FS_ENTRY_FILE)return IFS_FS_UNSUPPORTED;
+    const int directory=type==IFS_FS_ENTRY_DIRECTORY;
+    if(type!=IFS_FS_ENTRY_FILE && !directory)return IFS_FS_UNSUPPORTED;
     void *work=scratch(v);if(!work)return IFS_FS_NO_MEMORY;
     IfsExt2Inode found,parent;const char *name=NULL;uint32_t len=0u;
     rc=alloc_parent(v,path,&parent,&name,&len,work);if(rc!=IFS_FS_OK)goto done;
@@ -934,7 +935,35 @@ static int alloc_create(void *volume,const char *path,uint32_t type)
     rc=alloc_inode(&t,parent.number,&rp,&rr);if(rc!=IFS_FS_OK)goto release;
     rc=alloc_new(&t,1,&ino);if(rc!=IFS_FS_OK)goto release;
     rc=alloc_inode(&t,ino,&fp,&fr);if(rc!=IFS_FS_OK)goto release;
-    memset(fr,0,256u);alloc_p16(fr,0100644u);alloc_p16(fr+26,1u);fp->dirty=1;
+    memset(fr,0,256u);alloc_p16(fr,directory?0040755u:0100644u);
+    alloc_p16(fr+26,directory?2u:1u);
+    uint32_t now=0u;
+    if(v->host.realtime_ns){
+        uint64_t seconds=v->host.realtime_ns(v->host.context)/UINT64_C(1000000000);
+        if(seconds<=UINT32_MAX)now=(uint32_t)seconds;
+    }
+    alloc_p32(fr+8,now);alloc_p32(fr+12,now);alloc_p32(fr+16,now);fp->dirty=1;
+    if(directory){
+        AllocPatch *child;rc=alloc_data(&t,fp,fr,0u,&child);
+        if(rc!=IFS_FS_OK)goto release;
+        alloc_p32(fr+4,ALLOC_BS);fp->dirty=1;
+        memset(child->after,0,ALLOC_BS);
+        alloc_p32(child->after,ino);alloc_p16(child->after+4,12u);
+        child->after[6]=1u;child->after[7]=2u;child->after[8]='.';
+        alloc_p32(child->after+12,parent.number);
+        alloc_p16(child->after+16,ALLOC_BS-12u);
+        child->after[18]=2u;child->after[19]=2u;
+        child->after[20]='.';child->after[21]='.';child->dirty=1;
+        uint32_t links=alloc_u16(rr+26u);
+        if(links==UINT16_MAX){rc=IFS_FS_NO_SPACE;goto release;}
+        alloc_p16(rr+26u,links+1u);rp->dirty=1;
+        AllocPatch *gd;uint8_t *desc;uint32_t span;
+        rc=alloc_group(&t,(ino-1u)/1024u,&gd,&desc,&span);
+        if(rc!=IFS_FS_OK)goto release;
+        uint32_t used=alloc_u16(desc+16u);
+        if(used==UINT16_MAX){rc=IFS_FS_CORRUPT;goto release;}
+        alloc_p16(desc+16u,used+1u);gd->dirty=1;
+    }
     uint32_t at=0,rec=0;
     /* A directory insertion reuses a validated record's slack.
      * If none fits, append one native directory block. */
@@ -968,7 +997,8 @@ static int alloc_create(void *volume,const char *path,uint32_t type)
         at=0;rec=ALLOC_BS;
     }
     uint8_t *d=dp->after+at;memset(d,0,rec);
-    alloc_p32(d,ino);alloc_p16(d+4,rec);d[6]=(uint8_t)len;d[7]=1u;
+    alloc_p32(d,ino);alloc_p16(d+4,rec);d[6]=(uint8_t)len;
+    d[7]=directory?2u:1u;
     memcpy(d+8,name,len);dp->dirty=1;
     rc=alloc_commit(&t);
 release:
