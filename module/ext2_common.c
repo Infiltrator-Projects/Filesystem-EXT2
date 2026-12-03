@@ -591,7 +591,7 @@ static void alloc_p16(uint8_t *p,uint32_t n)
 {p[0]=(uint8_t)n;p[1]=(uint8_t)(n>>8);}
 static void alloc_p32(uint8_t *p,uint32_t n)
 {alloc_p16(p,n);alloc_p16(p+2,n>>16);}
-static int alloc_geometry(CommonVolume *v)
+static int alloc_geometry_state(CommonVolume *v,int recovering)
 {
     if(!mounted_session(v))return IFS_FS_INVALID;
     if(v->mutation_fault)return IFS_FS_IO_ERROR;
@@ -601,10 +601,13 @@ static int alloc_geometry(CommonVolume *v)
        f->inodes_per_group!=1024u || f->group_count>128u ||
        f->descriptor_size!=32u || f->feature_compat ||
        f->feature_incompat!=2u || f->feature_ro_compat!=2u ||
-       f->state!=1u || f->super.first_inode!=11u ||
+       (f->state!=1u && !(recovering && f->state==2u)) ||
+       f->super.first_inode!=11u ||
        v->host.logical_sector_bytes>ALLOC_BS)return IFS_FS_UNSUPPORTED;
     return IFS_FS_OK;
 }
+static int alloc_geometry(CommonVolume *v)
+{return alloc_geometry_state(v,0);}
 static int alloc_profile(CommonVolume *v)
 {
     const int rc=alloc_geometry(v);
@@ -681,6 +684,16 @@ static int native_reloc_state(AllocTxn *t,uint16_t state)
     }
     return h->flush(h->context)==0?IFS_FS_OK:IFS_FS_IO_ERROR;
 }
+static int native_reloc_gdt(CommonVolume *v,const uint8_t gdt[ALLOC_BS])
+{
+    const IfsFsHostRuntimeV2 *h=&v->host;
+    for(uint32_t g=1u;g<v->media.fs.group_count;++g){
+        int rc=ifs_fs_host_write_bytes_v2(h,
+            ((uint64_t)g*32768u+1u)*ALLOC_BS,gdt,ALLOC_BS);
+        if(rc!=IFS_FS_OK)return rc;
+    }
+    return IFS_FS_OK;
+}
 static int native_reloc_transition(const AllocTxn *t,uint32_t block,
                                    int before,int after)
 {
@@ -730,6 +743,7 @@ static int native_reloc_commit(AllocTxn *t)
         if(!p->dirty || (p->number!=1u && p->number%32768u!=2u))continue;
         rc=ifs_fs_host_write_bytes_v2(h,(uint64_t)p->number*ALLOC_BS,p->after,ALLOC_BS);
         if(rc!=IFS_FS_OK)goto fail;
+        if(p->number==1u){rc=native_reloc_gdt(v,p->after);if(rc!=IFS_FS_OK)goto fail;}
     }
     if(h->flush(h->context)!=0){rc=IFS_FS_IO_ERROR;goto fail;}
     rc=native_reloc_state(t,1u);if(rc!=IFS_FS_OK)goto fail;
@@ -1156,10 +1170,11 @@ static int reloc_dirent(void *opaque,ifs_ext2_u32 number,IfsExt2NodeType type,
 }
 /* Reconstruct the complete native allocation ownership, checking free
  * counters and reserved blocks before any relocation is permitted. */
-static int reloc_snapshot(CommonVolume *v,RelocPlan **out,uint8_t **bitmap)
+static int reloc_snapshot(CommonVolume *v,RelocPlan **out,uint8_t **bitmap,
+                          int recovering)
 {
     *out=NULL;*bitmap=NULL;
-    int rc=alloc_geometry(v);if(rc!=IFS_FS_OK)return rc;
+    int rc=alloc_geometry_state(v,recovering);if(rc!=IFS_FS_OK)return rc;
     uint8_t sb[ALLOC_BS],journal[ALLOC_BS],gdt[ALLOC_BS],map[ALLOC_BS];
     uint32_t total=0;
     rc=ej_load(&v->host,sb,journal,&total);
@@ -1209,11 +1224,13 @@ static int reloc_snapshot(CommonVolume *v,RelocPlan **out,uint8_t **bitmap)
                 reloc_mark(owned,n);
             }
         }
-        if(free_count!=alloc_u16(d+12u)){rc=IFS_FS_CORRUPT;goto done;}
+        if(!recovering && free_count!=alloc_u16(d+12u)){
+            rc=IFS_FS_CORRUPT;goto done;
+        }
         p->free_blocks+=free_count;
     }
-    if(p->free_blocks!=v->media.fs.free_blocks ||
-       p->free_blocks!=alloc_u32(sb+1024u+12u)) {
+    if(!recovering && (p->free_blocks!=v->media.fs.free_blocks ||
+       p->free_blocks!=alloc_u32(sb+1024u+12u))) {
         rc=IFS_FS_CORRUPT;goto done;
     }
     RelocScan scan={.v=v,.plan=p,.used=used,.owned=owned,
@@ -1264,8 +1281,33 @@ static int reloc_snapshot(CommonVolume *v,RelocPlan **out,uint8_t **bitmap)
         }
         free_inodes+=count;
     }
-    if(free_inodes!=alloc_u32(sb+1024u+16u) || memcmp(used,owned,nb)) {
+    if(free_inodes!=alloc_u32(sb+1024u+16u) ||
+       (!recovering && memcmp(used,owned,nb))) {
         rc=IFS_FS_CORRUPT;goto done;
+    }
+    if(recovering){
+        uint64_t free_total=0u;
+        for(uint32_t g=0u;g<groups;++g){
+            const uint32_t base=g*32768u;
+            const uint32_t span=total-base>32768u?32768u:total-base;
+            memset(map,0,sizeof(map));uint32_t free_count=0u;
+            for(uint32_t k=0u;k<32768u;++k){
+                int allocated=k>=span || reloc_bit(owned,base+k);
+                if(allocated)reloc_mark(map,k);else ++free_count;
+            }
+            rc=jwrite(&v->host,base+2u,map);if(rc!=IFS_FS_OK)goto done;
+            alloc_p16(gdt+g*32u+12u,free_count);free_total+=free_count;
+        }
+        rc=jwrite(&v->host,1u,gdt);if(rc!=IFS_FS_OK)goto done;
+        rc=native_reloc_gdt(v,gdt);if(rc!=IFS_FS_OK)goto done;
+        alloc_p32(sb+1024u+12u,(uint32_t)free_total);
+        rc=jwrite(&v->host,0u,sb);if(rc!=IFS_FS_OK)goto done;
+        if(v->host.flush(v->host.context)!=0){rc=IFS_FS_IO_ERROR;goto done;}
+        AllocTxn state={.v=v};rc=native_reloc_state(&state,1u);
+        if(rc!=IFS_FS_OK)goto done;
+        v->media.fs.free_blocks=free_total;
+        v->media.fs.super.free_blocks_count=(uint32_t)free_total;
+        v->media.fs.state=1u;memcpy(used,owned,nb);
     }
     *out=p;*bitmap=used;p=NULL;used=NULL;rc=IFS_FS_OK;
 done:
@@ -1286,7 +1328,7 @@ static int allocation_map(void *session,uint64_t first,IfsFsAllocationRangeV2 *r
     if(!valid(v)||!ranges||!capacity||first>v->host.volume_bytes)
         return IFS_FS_INVALID;
     RelocPlan *p=NULL;uint8_t *used=NULL;
-    int rc=reloc_snapshot(v,&p,&used);
+    int rc=reloc_snapshot(v,&p,&used,0);
     if(rc!=IFS_FS_OK)return rc;
     uint64_t end=(uint64_t)p->total*ALLOC_BS,limit=v->host.volume_bytes,at=first;
     if(end>limit){rc=IFS_FS_CORRUPT;goto done;}
@@ -1334,7 +1376,7 @@ static int reloc_plan(void *volume,const char *path,uint32_t policy,void **out)
     if(strcmp(path,"/") || (policy!=0u && policy!=10u))return IFS_FS_UNSUPPORTED;
     if(v->reloc_plan || reloc_generation==UINTPTR_MAX)return IFS_FS_BUSY;
     RelocPlan *p=NULL;uint8_t *used=NULL;
-    int rc=reloc_snapshot(v,&p,&used);if(rc!=IFS_FS_OK)return rc;
+    int rc=reloc_snapshot(v,&p,&used,0);if(rc!=IFS_FS_OK)return rc;
     uint32_t cursor=0;
     for(uint32_t i=0;i<p->count;++i) {
         RelocFile *f=&p->files[i];
@@ -1450,7 +1492,7 @@ static int reloc_verify(void *volume,void *token)
     RelocPlan *p=v->reloc_plan;
     if(p->executed!=1)return IFS_FS_INVALID;
     RelocPlan *now=NULL;uint8_t *used=NULL;
-    int rc=reloc_snapshot(v,&now,&used);if(rc!=IFS_FS_OK)return rc;
+    int rc=reloc_snapshot(v,&now,&used,0);if(rc!=IFS_FS_OK)return rc;
     void *work=scratch(v);
     if(!work){rc=IFS_FS_NO_MEMORY;goto done;}
     if(now->count!=p->count || now->free_blocks!=p->free_blocks) {
@@ -1498,11 +1540,21 @@ static int guarded_reloc_recover(void *volume,uint32_t flags,uint64_t *repaired)
     if(v->reloc_plan || v->mutation_fault){rc=IFS_FS_BUSY;goto done;}
     uint8_t sb[ALLOC_BS],journal[ALLOC_BS];uint32_t total=0;
     rc=ej_load(&v->host,sb,journal,&total);
-    if(rc==IFS_FS_NOT_FOUND)rc=IFS_FS_UNSUPPORTED;
+    if(rc==IFS_FS_NOT_FOUND){
+        if(v->media.fs.state==1u){rc=IFS_FS_OK;goto report;}
+        if(v->media.fs.state!=2u){rc=IFS_FS_CORRUPT;goto done;}
+        RelocPlan *snapshot=NULL;uint8_t *used=NULL;
+        rc=reloc_snapshot(v,&snapshot,&used,1);
+        if(used)v->host.release(v->host.context,used);
+        reloc_free(v,snapshot);
+        if(rc==IFS_FS_OK)*repaired=1u;
+        goto done;
+    }
     if(rc!=IFS_FS_OK)goto done;
     if(ej_u32(journal+12u)){
         rc=IFS_FS_CORRUPT;goto done;
     }
+report:
     *repaired=v->mount_recovered;v->mount_recovered=0u;
 done:
     return v2_leave_operation(rc);
