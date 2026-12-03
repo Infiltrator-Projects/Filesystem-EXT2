@@ -1817,7 +1817,9 @@ static int handles_open(void *volume,const char *path,uint32_t flags,void **out)
         rc=IFS_FS_EXISTS;
     if(rc!=IFS_FS_OK)goto done;
     if(ifs_ext2_inode_type(&inode)!=IFS_EXT2_NODE_REGULAR){
-        rc=(flags&IFS_FS_OPEN_NOFOLLOW)?IFS_FS_UNSUPPORTED:IFS_FS_INVALID;goto done;
+        /* Native resolution never traverses a symbolic link, so NOFOLLOW is
+         * fully enforced rather than an unsupported open mode. */
+        rc=IFS_FS_INVALID;goto done;
     }
     if(flags&IFS_FS_OPEN_TRUNCATE){
         rc=alloc_resize_inode(v,&inode,0u);if(rc!=IFS_FS_OK)goto done;
