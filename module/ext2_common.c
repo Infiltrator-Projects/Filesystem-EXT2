@@ -3579,6 +3579,43 @@ static int xattr_inherit(AllocTxn *t,const uint8_t *parent_raw,
     alloc_p16(child_raw,acl_mode(access,alloc_u16(child_raw)));
     child_inode->dirty=1;return IFS_FS_OK;
 }
+static void acl_chmod(uint8_t *acl,uint16_t mode)
+{
+    uint8_t *cursor=acl+4u;uint8_t *group=NULL,*mask=NULL;
+    for(;;){
+        uint32_t tag=alloc_u16(cursor);
+        if(tag==1u)alloc_p16(cursor+2u,(mode>>6u)&7u);
+        else if(tag==4u)group=cursor;
+        else if(tag==16u)mask=cursor;
+        else if(tag==32u){alloc_p16(cursor+2u,mode&7u);break;}
+        cursor+=(tag==2u || tag==8u)?8u:4u;
+    }
+    alloc_p16((mask?mask:group)+2u,(mode>>3u)&7u);
+}
+static int xattr_chmod(AllocTxn *t,AllocPatch *inode,uint8_t *raw,uint16_t mode)
+{
+    uint32_t old_number=alloc_u32(raw+104u);if(!old_number)return IFS_FS_OK;
+    AllocPatch *old=NULL;int rc=alloc_checked(t,old_number,&old);
+    if(rc!=IFS_FS_OK)return rc;
+    Ext2XattrItem items[EXT2_XATTR_ITEMS];uint32_t count=0u;
+    rc=xattr_collect(old->before,items,&count);if(rc!=IFS_FS_OK)return rc;
+    int found=xattr_find(items,count,2u,NULL,0u);if(found<0)return IFS_FS_OK;
+    if(items[found].value_length>ALLOC_BS ||
+       !acl_valid(items[found].value,items[found].value_length))
+        return IFS_FS_CORRUPT;
+    uint8_t access[ALLOC_BS];
+    memcpy(access,items[found].value,items[found].value_length);
+    acl_chmod(access,mode);items[found].value=access;
+    uint32_t new_number=0u;AllocPatch *fresh=NULL;
+    rc=alloc_new(t,0,&new_number);if(rc!=IFS_FS_OK)return rc;
+    rc=alloc_patch(t,new_number,&fresh);if(rc!=IFS_FS_OK)return rc;
+    rc=xattr_serialize(items,count,fresh->after);if(rc!=IFS_FS_OK)return rc;
+    fresh->dirty=1;rc=xattr_release_block(t,inode,raw,old_number);
+    if(rc!=IFS_FS_OK)return rc;
+    alloc_p32(raw+104u,new_number);uint32_t sectors=alloc_u32(raw+28u);
+    if(sectors>UINT32_MAX-8u)return IFS_FS_NO_SPACE;
+    alloc_p32(raw+28u,sectors+8u);inode->dirty=1;return IFS_FS_OK;
+}
 static int metadata_change_xattr(void *volume,const char *path,const char *key,
                                  const void *data,uint32_t bytes,uint32_t flags,
                                  int remove)
@@ -3753,8 +3790,10 @@ static int metadata_set(void *volume,const char *path,const IfsFsMetadataV2 *in)
         rc=metadata_time(in->changed_ns,&seconds);if(rc!=IFS_FS_OK)goto release;
         alloc_p32(raw+12u,seconds);
     }
-    if(in->mask&IFS_FS_METADATA_MODE)
+    if(in->mask&IFS_FS_METADATA_MODE){
+        rc=xattr_chmod(&t,ip,raw,(uint16_t)in->mode);if(rc!=IFS_FS_OK)goto release;
         alloc_p16(raw,(alloc_u16(raw)&0170000u)|(in->mode&07777u));
+    }
     if(in->mask&IFS_FS_METADATA_OWNER){
         alloc_p16(raw+2u,in->owner);alloc_p16(raw+120u,in->owner>>16);
     }
