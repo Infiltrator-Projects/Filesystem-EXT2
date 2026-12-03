@@ -593,6 +593,9 @@ static int native_reloc_transition(const AllocTxn *t,uint32_t block,
 static int xattr_release_block(AllocTxn *t,AllocPatch *ip,uint8_t *raw,
                                uint32_t number);
 static int xattr_read_inode_raw(CommonVolume *v,uint32_t inode,uint8_t raw[256u]);
+static int xattr_inherit(AllocTxn *t,const uint8_t *parent_raw,
+                         AllocPatch *child_inode,uint8_t *child_raw,
+                         int directory);
 static uint32_t alloc_u16(const uint8_t *p)
 {return (uint32_t)p[0]|((uint32_t)p[1]<<8);}
 static uint32_t alloc_u32(const uint8_t *p)
@@ -1198,6 +1201,7 @@ static int alloc_create(void *volume,const char *path,uint32_t type)
         if(used==UINT16_MAX){rc=IFS_FS_CORRUPT;goto release;}
         alloc_p16(desc+16u,used+1u);gd->dirty=1;
     }
+    rc=xattr_inherit(&t,rr,fp,fr,directory);if(rc!=IFS_FS_OK)goto release;
     uint32_t at=0,rec=0;
     /* A directory insertion reuses a validated record's slack.
      * If none fits, append one native directory block. */
@@ -3424,6 +3428,55 @@ static uint16_t acl_mode(const void *data,uint16_t mode)
     }
     if(mask!=UINT32_MAX)group=mask;
     return (uint16_t)((mode&~0777u)|(owner<<6u)|(group<<3u)|other);
+}
+static void acl_create_mask(uint8_t *acl,uint16_t requested)
+{
+    uint8_t *cursor=acl+4u;
+    for(;;){
+        uint32_t tag=alloc_u16(cursor),perm=alloc_u16(cursor+2u);
+        if(tag==1u)perm&=(requested>>6u)&7u;
+        else if(tag==4u || tag==16u)perm&=(requested>>3u)&7u;
+        else if(tag==32u)perm&=requested&7u;
+        alloc_p16(cursor+2u,perm);
+        if(tag==32u)break;
+        cursor+=(tag==2u || tag==8u)?8u:4u;
+    }
+}
+static int xattr_inherit(AllocTxn *t,const uint8_t *parent_raw,
+                         AllocPatch *child_inode,uint8_t *child_raw,
+                         int directory)
+{
+    uint32_t parent_block=alloc_u32(parent_raw+104u);
+    if(!parent_block)return IFS_FS_OK;
+    if(!(t->v->media.fs.feature_compat&IFS_EXT2_FEATURE_COMPAT_EXT_ATTR))
+        return IFS_FS_CORRUPT;
+    AllocPatch *attributes=NULL;int rc=alloc_checked(t,parent_block,&attributes);
+    if(rc!=IFS_FS_OK)return rc;
+    Ext2XattrItem parent[EXT2_XATTR_ITEMS];uint32_t count=0u;
+    rc=xattr_collect(attributes->before,parent,&count);if(rc!=IFS_FS_OK)return rc;
+    int found=xattr_find(parent,count,3u,NULL,0u);if(found<0)return IFS_FS_OK;
+    if(parent[found].value_length>ALLOC_BS ||
+       !acl_valid(parent[found].value,parent[found].value_length))
+        return IFS_FS_CORRUPT;
+    uint8_t access[ALLOC_BS];
+    memcpy(access,parent[found].value,parent[found].value_length);
+    acl_create_mask(access,alloc_u16(child_raw));
+    Ext2XattrItem inherited[2u]={{.name_index=2u,.value=access,
+        .value_length=parent[found].value_length}};
+    uint32_t inherited_count=1u;
+    if(directory)inherited[inherited_count++]=(Ext2XattrItem){.name_index=3u,
+        .value=parent[found].value,.value_length=parent[found].value_length};
+    uint32_t number=0u;AllocPatch *block=NULL;
+    rc=alloc_new(t,0,&number);if(rc!=IFS_FS_OK)return rc;
+    rc=alloc_patch(t,number,&block);if(rc!=IFS_FS_OK)return rc;
+    rc=xattr_serialize(inherited,inherited_count,block->after);
+    if(rc!=IFS_FS_OK)return rc;
+    block->dirty=1;alloc_p32(child_raw+104u,number);
+    uint32_t sectors=alloc_u32(child_raw+28u);
+    if(sectors>UINT32_MAX-8u)return IFS_FS_NO_SPACE;
+    alloc_p32(child_raw+28u,sectors+8u);
+    alloc_p16(child_raw,acl_mode(access,alloc_u16(child_raw)));
+    child_inode->dirty=1;return IFS_FS_OK;
 }
 static int metadata_change_xattr(void *volume,const char *path,const char *key,
                                  const void *data,uint32_t bytes,uint32_t flags,
