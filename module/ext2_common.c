@@ -1343,6 +1343,171 @@ static int guarded_alloc_truncate(void *volume,const char *path,uint64_t bytes)
     if(!v2_enter_operation())return IFS_FS_BUSY;
     return v2_leave_operation(alloc_truncate(volume,path,bytes));
 }
+static int rename_remove_entry(AllocTxn *t,AllocPatch *ip,uint8_t *raw,
+                               uint32_t size,uint32_t inode,const char *name,
+                               uint32_t length)
+{
+    for(uint32_t logical=0u;logical<size/ALLOC_BS;++logical){
+        AllocPatch *block=NULL;
+        int rc=alloc_lookup_logical(t,ip,raw,logical,&block);
+        if(rc!=IFS_FS_OK)return rc;
+        if(!block)return IFS_FS_CORRUPT;
+        uint32_t previous=UINT32_MAX;
+        for(uint32_t pos=0u;pos<ALLOC_BS;){
+            uint8_t *d=block->after+pos;
+            uint32_t ino=alloc_u32(d),rec=alloc_u16(d+4u),bytes=d[6];
+            if(ifs_ext2_validate_directory_record(pos,rec,bytes,ino,ALLOC_BS,
+                         t->v->media.fs.total_inodes)!=IFS_EXT2_DIRECTORY_RECORD_OK)
+                return IFS_FS_CORRUPT;
+            if(ino==inode && bytes==length && !memcmp(d+8u,name,length)){
+                if(previous!=UINT32_MAX){
+                    uint8_t *before=block->after+previous;
+                    uint32_t joined=alloc_u16(before+4u)+rec;
+                    memset(d,0,rec);alloc_p16(before+4u,joined);
+                }else{memset(d,0,rec);alloc_p16(d+4u,rec);}
+                block->dirty=1;return IFS_FS_OK;
+            }
+            previous=pos;pos+=rec;
+        }
+    }
+    return IFS_FS_CORRUPT;
+}
+static int rename_insert_entry(AllocTxn *t,AllocPatch *ip,uint8_t *raw,
+                               uint32_t size,uint32_t inode,uint8_t type,
+                               const char *name,uint32_t length)
+{
+    AllocPatch *block=NULL;uint32_t at=0u,record=0u;
+    for(uint32_t logical=0u;logical<size/ALLOC_BS && !record;++logical){
+        int rc=alloc_lookup_logical(t,ip,raw,logical,&block);
+        if(rc!=IFS_FS_OK)return rc;
+        if(!block)return IFS_FS_CORRUPT;
+        for(uint32_t pos=0u;pos<ALLOC_BS;){
+            uint8_t *d=block->after+pos;
+            uint32_t ino=alloc_u32(d),rec=alloc_u16(d+4u),bytes=d[6],used=0u;
+            if(ifs_ext2_validate_directory_record(pos,rec,bytes,ino,ALLOC_BS,
+                         t->v->media.fs.total_inodes)!=IFS_EXT2_DIRECTORY_RECORD_OK)
+                return IFS_FS_CORRUPT;
+            if(ifs_ext2_directory_record_can_insert(rec,bytes,ino,length,&used)){
+                if(ino)alloc_p16(d+4u,used);
+                at=pos+used;record=rec-used;break;
+            }
+            pos+=rec;
+        }
+    }
+    if(!record){
+        int rc=alloc_data(t,ip,raw,size/ALLOC_BS,&block);
+        if(rc!=IFS_FS_OK)return rc;
+        if(size>UINT32_MAX-ALLOC_BS)return IFS_FS_NO_SPACE;
+        alloc_p32(raw+4u,size+ALLOC_BS);ip->dirty=1;
+        at=0u;record=ALLOC_BS;
+    }
+    uint8_t *d=block->after+at;memset(d,0,record);
+    alloc_p32(d,inode);alloc_p16(d+4u,record);d[6]=(uint8_t)length;d[7]=type;
+    memcpy(d+8u,name,length);block->dirty=1;return IFS_FS_OK;
+}
+static int rename_dotdot(AllocTxn *t,AllocPatch *ip,uint8_t *raw,
+                         uint32_t size,uint32_t self,uint32_t old_parent,
+                         uint32_t new_parent)
+{
+    unsigned dot=0u,dotdot=0u;
+    for(uint32_t logical=0u;logical<size/ALLOC_BS;++logical){
+        AllocPatch *block=NULL;
+        int rc=alloc_lookup_logical(t,ip,raw,logical,&block);
+        if(rc!=IFS_FS_OK)return rc;
+        if(!block)return IFS_FS_CORRUPT;
+        for(uint32_t pos=0u;pos<ALLOC_BS;){
+            uint8_t *d=block->after+pos;
+            uint32_t ino=alloc_u32(d),rec=alloc_u16(d+4u),bytes=d[6];
+            if(ifs_ext2_validate_directory_record(pos,rec,bytes,ino,ALLOC_BS,
+                         t->v->media.fs.total_inodes)!=IFS_EXT2_DIRECTORY_RECORD_OK)
+                return IFS_FS_CORRUPT;
+            if(bytes==1u && d[8]=='.'){
+                if(ino!=self || dot++)return IFS_FS_CORRUPT;
+            }else if(bytes==2u && d[8]=='.' && d[9]=='.'){
+                if(ino!=old_parent || dotdot++)return IFS_FS_CORRUPT;
+                alloc_p32(d,new_parent);block->dirty=1;
+            }
+            pos+=rec;
+        }
+    }
+    return dot==1u && dotdot==1u?IFS_FS_OK:IFS_FS_CORRUPT;
+}
+static int alloc_rename(void *volume,const char *old_path,const char *new_path)
+{
+    CommonVolume *v=session_lookup(volume);
+    int rc=alloc_profile(v);if(rc!=IFS_FS_OK)return rc;
+    if(v->reloc_plan)return IFS_FS_BUSY;
+    if(!old_path || !new_path)return IFS_FS_INVALID;
+    if(!strcmp(old_path,new_path))return IFS_FS_OK;
+    void *work=scratch(v);if(!work)return IFS_FS_NO_MEMORY;
+    IfsExt2Inode old_parent,new_parent,source,found;
+    const char *old_name=NULL,*new_name=NULL;uint32_t old_len=0u,new_len=0u;
+    rc=alloc_parent(v,old_path,&old_parent,&old_name,&old_len,work);
+    if(rc!=IFS_FS_OK)goto done;
+    rc=alloc_parent(v,new_path,&new_parent,&new_name,&new_len,work);
+    if(rc!=IFS_FS_OK)goto done;
+    if(old_parent.flags || new_parent.flags || !old_parent.size ||
+       !new_parent.size || old_parent.size%ALLOC_BS || new_parent.size%ALLOC_BS ||
+       old_parent.size>UINT32_MAX || new_parent.size>UINT32_MAX){
+        rc=IFS_FS_UNSUPPORTED;goto done;
+    }
+    IfsExt2Status st=engine()->lookup(&v->media,old_parent.number,old_name,
+                                      old_len,&source,work,ALLOC_BS);
+    if(st!=IFS_EXT2_OK){rc=status(st);goto done;}
+    const IfsExt2NodeType kind=ifs_ext2_inode_type(&source);
+    if((kind!=IFS_EXT2_NODE_REGULAR && kind!=IFS_EXT2_NODE_DIRECTORY) ||
+       source.number<11u){rc=IFS_FS_UNSUPPORTED;goto done;}
+    st=engine()->lookup(&v->media,new_parent.number,new_name,new_len,
+                        &found,work,ALLOC_BS);
+    if(st==IFS_EXT2_OK){rc=IFS_FS_EXISTS;goto done;}
+    if(st!=IFS_EXT2_ERROR_NOT_FOUND){rc=status(st);goto done;}
+    if(kind==IFS_EXT2_NODE_DIRECTORY && old_parent.number!=new_parent.number){
+        IfsExt2Inode cursor=new_parent;
+        for(uint32_t depth=0u;;++depth){
+            if(cursor.number==source.number){rc=IFS_FS_INVALID;goto done;}
+            if(cursor.number==2u)break;
+            if(depth>=v->media.fs.total_inodes){rc=IFS_FS_CORRUPT;goto done;}
+            st=engine()->lookup(&v->media,cursor.number,"..",2u,&found,
+                                work,ALLOC_BS);
+            if(st!=IFS_EXT2_OK || ifs_ext2_inode_type(&found)!=IFS_EXT2_NODE_DIRECTORY){
+                rc=st==IFS_EXT2_OK?IFS_FS_CORRUPT:status(st);goto done;
+            }
+            cursor=found;
+        }
+    }
+    AllocTxn t={.v=v,.hint=v->allocation_hint};
+    AllocPatch *op,*np,*sp;uint8_t *oraw,*nraw,*sraw;
+    rc=alloc_inode(&t,old_parent.number,&op,&oraw);if(rc!=IFS_FS_OK)goto release;
+    rc=alloc_inode(&t,new_parent.number,&np,&nraw);if(rc!=IFS_FS_OK)goto release;
+    rc=alloc_inode(&t,source.number,&sp,&sraw);if(rc!=IFS_FS_OK)goto release;
+    rc=rename_remove_entry(&t,op,oraw,(uint32_t)old_parent.size,source.number,
+                           old_name,old_len);if(rc!=IFS_FS_OK)goto release;
+    rc=rename_insert_entry(&t,np,nraw,(uint32_t)new_parent.size,source.number,
+                           kind==IFS_EXT2_NODE_DIRECTORY?2u:1u,new_name,new_len);
+    if(rc!=IFS_FS_OK)goto release;
+    if(kind==IFS_EXT2_NODE_DIRECTORY && old_parent.number!=new_parent.number){
+        if(source.flags || !source.size || source.size%ALLOC_BS ||
+           source.size>UINT32_MAX){rc=IFS_FS_UNSUPPORTED;goto release;}
+        rc=rename_dotdot(&t,sp,sraw,(uint32_t)source.size,source.number,
+                         old_parent.number,new_parent.number);
+        if(rc!=IFS_FS_OK)goto release;
+        uint32_t old_links=alloc_u16(oraw+26u),new_links=alloc_u16(nraw+26u);
+        if(!old_links || new_links==UINT16_MAX){rc=IFS_FS_CORRUPT;goto release;}
+        alloc_p16(oraw+26u,old_links-1u);op->dirty=1;
+        alloc_p16(nraw+26u,new_links+1u);np->dirty=1;
+    }
+    rc=alloc_commit(&t);
+release:
+    alloc_release(&t);
+done:
+    unscratch(v,work);return rc;
+}
+static int guarded_alloc_rename(void *volume,const char *old_path,
+                                const char *new_path)
+{
+    if(!v2_enter_operation())return IFS_FS_BUSY;
+    return v2_leave_operation(alloc_rename(volume,old_path,new_path));
+}
 static int alloc_append(void *volume,const char *path,uint64_t pos,
                        const void *data,uint32_t length)
 {
@@ -2334,7 +2499,8 @@ static const IfsFsVolumeOpsV2 volume_group = {
     , .format = guarded_format_ext2, .set_label = volume_set_label
 #endif
 };
-/* Hosted CORE supports native creation, append, truncate and removal;
+/* Hosted CORE supports native creation, append, truncate, removal and
+ * non-replacing rename/move;
  * the firmware descriptor retains its read-only contract. */
 static const IfsFsCoreOpsV2 core_group = {
     .header = {IFS_FS_GROUP_ABI_V2, sizeof(IfsFsCoreOpsV2),
@@ -2345,7 +2511,7 @@ static const IfsFsCoreOpsV2 core_group = {
         IFS_FS_CORE_READ},
 #else
         IFS_FS_CORE_READ | IFS_FS_CORE_WRITE | IFS_FS_CORE_CREATE |
-        IFS_FS_CORE_REMOVE | IFS_FS_CORE_TRUNCATE},
+        IFS_FS_CORE_REMOVE | IFS_FS_CORE_RENAME | IFS_FS_CORE_TRUNCATE},
 #endif
     .probe = guarded_probe,
     .mount = guarded_mount,
@@ -2357,6 +2523,7 @@ static const IfsFsCoreOpsV2 core_group = {
     .write = guarded_write_file,
     .create = guarded_alloc_create,
     .remove = guarded_alloc_remove,
+    .rename = guarded_alloc_rename,
     .truncate = guarded_alloc_truncate
 #endif
 };
