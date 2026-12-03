@@ -1091,10 +1091,14 @@ static int reloc_snapshot(CommonVolume *v,RelocPlan **out,uint8_t **bitmap)
     uint8_t sb[ALLOC_BS],journal[ALLOC_BS],gdt[ALLOC_BS],map[ALLOC_BS];
     uint32_t total=0;
     rc=ej_load(&v->host,sb,journal,&total);
-    if(rc==IFS_FS_NOT_FOUND)return IFS_FS_UNSUPPORTED;
-    if(rc!=IFS_FS_OK)return rc;
-    if(ej_u32(journal+12u))
-        return IFS_FS_CORRUPT;
+    if(rc==IFS_FS_NOT_FOUND){
+        total=v->media.fs.total_blocks;
+        rc=jread(&v->host,0u,sb);if(rc!=IFS_FS_OK)return rc;
+    } else {
+        if(rc!=IFS_FS_OK)return rc;
+        if(ej_u32(journal+12u))return IFS_FS_CORRUPT;
+    }
+    if(total!=v->media.fs.total_blocks)return IFS_FS_CORRUPT;
     const uint32_t cap=v->media.fs.total_inodes;
     if(!cap || cap>128u*1024u)return IFS_FS_UNSUPPORTED;
     const size_t nb=((size_t)total+7u)/8u,ib=((size_t)cap+7u)/8u;
