@@ -2391,6 +2391,39 @@ static int guarded_volume_sync(void *mounted)
     if (!v2_enter_operation()) return IFS_FS_BUSY;
     return v2_leave_operation(volume_sync(mounted));
 }
+#if !defined(IFS_EXT2_FIRMWARE_BUILD)
+static int volume_check(void *mounted,uint32_t flags,uint64_t *errors)
+{
+    if(errors)*errors=0u;
+    if(!errors || flags)return IFS_FS_INVALID;
+    if(!v2_enter_operation())return IFS_FS_BUSY;
+    CommonVolume *v=session_lookup(mounted);
+    if(!valid(v))return v2_leave_operation(IFS_FS_INVALID);
+    RelocPlan *snapshot=NULL;uint8_t *used=NULL;
+    int rc=reloc_snapshot(v,&snapshot,&used,0);
+    if(rc==IFS_FS_CORRUPT){*errors=1u;rc=IFS_FS_OK;}
+    if(used)v->host.release(v->host.context,used);
+    reloc_free(v,snapshot);return v2_leave_operation(rc);
+}
+static int volume_repair(void *mounted,uint32_t flags,uint64_t *repairs)
+{
+    if(repairs)*repairs=0u;
+    if(!repairs || flags)return IFS_FS_INVALID;
+    if(!v2_enter_operation())return IFS_FS_BUSY;
+    CommonVolume *v=session_lookup(mounted);int rc=alloc_geometry_state(v,1);
+    if(rc!=IFS_FS_OK)return v2_leave_operation(rc);
+    if(!v->media.writable || (v->host.capabilities&IFS_FS_HOST_READ_ONLY))
+        return v2_leave_operation(IFS_FS_ACCESS);
+    if(v->reloc_plan || v->mutation_fault)return v2_leave_operation(IFS_FS_BUSY);
+    if(v->media.fs.state==1u)return v2_leave_operation(IFS_FS_OK);
+    if(v->media.fs.state!=2u)return v2_leave_operation(IFS_FS_CORRUPT);
+    RelocPlan *snapshot=NULL;uint8_t *used=NULL;
+    rc=reloc_snapshot(v,&snapshot,&used,1);
+    if(rc==IFS_FS_OK)*repairs=1u;
+    if(used)v->host.release(v->host.context,used);
+    reloc_free(v,snapshot);return v2_leave_operation(rc);
+}
+#endif
 
 #if !defined(IFS_EXT2_FIRMWARE_BUILD)
 /* Native EXT2 empty-volume formatting. The filesystem owns every on-disk
@@ -2612,14 +2645,16 @@ static const IfsFsVolumeOpsV2 volume_group = {
     .header = { IFS_FS_GROUP_ABI_V2, sizeof(IfsFsVolumeOpsV2),
         IFS_FS_GROUP_VOLUME, 0u, IFS_FS_VOLUME_QUERY | IFS_FS_VOLUME_SYNC | IFS_FS_VOLUME_LABEL_GET
 #if !defined(IFS_EXT2_FIRMWARE_BUILD)
-        | IFS_FS_VOLUME_FORMAT | IFS_FS_VOLUME_LABEL_SET
+        | IFS_FS_VOLUME_FORMAT | IFS_FS_VOLUME_LABEL_SET |
+          IFS_FS_VOLUME_CHECK | IFS_FS_VOLUME_REPAIR
 #endif
     },
     .query = guarded_volume_query,
     .label = volume_label,
     .sync = guarded_volume_sync
 #if !defined(IFS_EXT2_FIRMWARE_BUILD)
-    , .format = guarded_format_ext2, .set_label = volume_set_label
+    , .format = guarded_format_ext2, .set_label = volume_set_label,
+      .check = volume_check, .repair = volume_repair
 #endif
 };
 /* Hosted CORE supports native creation, append, truncate, removal and
