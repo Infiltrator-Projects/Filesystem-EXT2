@@ -1440,7 +1440,7 @@ static int alloc_rename(void *volume,const char *old_path,const char *new_path)
     if(!old_path || !new_path)return IFS_FS_INVALID;
     if(!strcmp(old_path,new_path))return IFS_FS_OK;
     void *work=scratch(v);if(!work)return IFS_FS_NO_MEMORY;
-    IfsExt2Inode old_parent,new_parent,source,found;
+    IfsExt2Inode old_parent,new_parent,source,found,destination_inode;
     const char *old_name=NULL,*new_name=NULL;uint32_t old_len=0u,new_len=0u;
     rc=alloc_parent(v,old_path,&old_parent,&old_name,&old_len,work);
     if(rc!=IFS_FS_OK)goto done;
@@ -1457,10 +1457,6 @@ static int alloc_rename(void *volume,const char *old_path,const char *new_path)
     const IfsExt2NodeType kind=ifs_ext2_inode_type(&source);
     if((kind!=IFS_EXT2_NODE_REGULAR && kind!=IFS_EXT2_NODE_DIRECTORY) ||
        source.number<11u){rc=IFS_FS_UNSUPPORTED;goto done;}
-    st=engine()->lookup(&v->media,new_parent.number,new_name,new_len,
-                        &found,work,ALLOC_BS);
-    if(st==IFS_EXT2_OK){rc=IFS_FS_EXISTS;goto done;}
-    if(st!=IFS_EXT2_ERROR_NOT_FOUND){rc=status(st);goto done;}
     if(kind==IFS_EXT2_NODE_DIRECTORY && old_parent.number!=new_parent.number){
         IfsExt2Inode cursor=new_parent;
         for(uint32_t depth=0u;;++depth){
@@ -1475,13 +1471,49 @@ static int alloc_rename(void *volume,const char *old_path,const char *new_path)
             cursor=found;
         }
     }
+    st=engine()->lookup(&v->media,new_parent.number,new_name,new_len,
+                        &found,work,ALLOC_BS);
+    int replacing=st==IFS_EXT2_OK;
+    if(!replacing && st!=IFS_EXT2_ERROR_NOT_FOUND){rc=status(st);goto done;}
+    if(replacing){
+        if(found.number==source.number){rc=IFS_FS_OK;goto done;}
+        const IfsExt2NodeType destination=ifs_ext2_inode_type(&found);
+        if(destination!=kind || found.number<11u || found.flags ||
+           found.size>UINT32_MAX ||
+           (destination==IFS_EXT2_NODE_DIRECTORY && found.links_count!=2u) ||
+           (destination==IFS_EXT2_NODE_REGULAR && found.links_count!=1u)){
+            rc=destination==kind?IFS_FS_UNSUPPORTED:IFS_FS_INVALID;goto done;
+        }
+        if(destination==IFS_EXT2_NODE_DIRECTORY){
+            RemoveDirectoryScan scan={.self=found.number,.parent=new_parent.number};
+            IfsExt2Status empty=ifs_ext2_iterate_directory(&v->media.fs,&found,
+                                      remove_directory_entry,&scan,work,ALLOC_BS);
+            if(scan.bad || scan.dot!=1u || scan.dotdot!=1u){
+                rc=IFS_FS_CORRUPT;goto done;
+            }
+            if(scan.other){rc=IFS_FS_BUSY;goto done;}
+            if(empty!=IFS_EXT2_OK){rc=status(empty);goto done;}
+        }
+        rc=alloc_shrink_inode(v,found.number,
+             destination==IFS_EXT2_NODE_DIRECTORY?ALLOC_BS:0u);
+        if(rc!=IFS_FS_OK)goto done;
+        st=engine()->lookup(&v->media,new_parent.number,new_name,new_len,
+                            &found,work,ALLOC_BS);
+        if(st!=IFS_EXT2_OK){rc=status(st);goto done;}
+        destination_inode=found;
+    }
     AllocTxn t={.v=v,.hint=v->allocation_hint};
-    AllocPatch *op,*np,*sp;uint8_t *oraw,*nraw,*sraw;
+    AllocPatch *op,*np,*sp,*dp=NULL;uint8_t *oraw,*nraw,*sraw,*draw=NULL;
     rc=alloc_inode(&t,old_parent.number,&op,&oraw);if(rc!=IFS_FS_OK)goto release;
     rc=alloc_inode(&t,new_parent.number,&np,&nraw);if(rc!=IFS_FS_OK)goto release;
     rc=alloc_inode(&t,source.number,&sp,&sraw);if(rc!=IFS_FS_OK)goto release;
     rc=rename_remove_entry(&t,op,oraw,(uint32_t)old_parent.size,source.number,
                            old_name,old_len);if(rc!=IFS_FS_OK)goto release;
+    if(replacing){
+        rc=rename_remove_entry(&t,np,nraw,(uint32_t)new_parent.size,
+                               destination_inode.number,
+                               new_name,new_len);if(rc!=IFS_FS_OK)goto release;
+    }
     rc=rename_insert_entry(&t,np,nraw,(uint32_t)new_parent.size,source.number,
                            kind==IFS_EXT2_NODE_DIRECTORY?2u:1u,new_name,new_len);
     if(rc!=IFS_FS_OK)goto release;
@@ -1495,6 +1527,26 @@ static int alloc_rename(void *volume,const char *old_path,const char *new_path)
         if(!old_links || new_links==UINT16_MAX){rc=IFS_FS_CORRUPT;goto release;}
         alloc_p16(oraw+26u,old_links-1u);op->dirty=1;
         alloc_p16(nraw+26u,new_links+1u);np->dirty=1;
+    }
+    if(replacing){
+        const int destination_directory=
+            ifs_ext2_inode_type(&destination_inode)==IFS_EXT2_NODE_DIRECTORY;
+        rc=alloc_inode(&t,destination_inode.number,&dp,&draw);
+        if(rc!=IFS_FS_OK)goto release;
+        if(destination_directory){
+            rc=alloc_release_logical(&t,dp,draw,0u);if(rc!=IFS_FS_OK)goto release;
+            uint32_t links=alloc_u16(nraw+26u);
+            if(!links){rc=IFS_FS_CORRUPT;goto release;}
+            alloc_p16(nraw+26u,links-1u);np->dirty=1;
+        }
+        int pointers=0;
+        for(unsigned i=0u;i<15u;++i)if(alloc_u32(draw+40u+4u*i))pointers=1;
+        if((destination_directory && alloc_u32(draw+4u)!=ALLOC_BS) ||
+           (!destination_directory && alloc_u32(draw+4u)) ||
+           alloc_u32(draw+28u) || pointers){rc=IFS_FS_CORRUPT;goto release;}
+        memset(draw,0,256u);dp->dirty=1;
+        rc=alloc_free_inode(&t,destination_inode.number,destination_directory);
+        if(rc!=IFS_FS_OK)goto release;
     }
     rc=alloc_commit(&t);
 release:
@@ -2500,7 +2552,7 @@ static const IfsFsVolumeOpsV2 volume_group = {
 #endif
 };
 /* Hosted CORE supports native creation, append, truncate, removal and
- * non-replacing rename/move;
+ * rename/move with type-compatible destination replacement;
  * the firmware descriptor retains its read-only contract. */
 static const IfsFsCoreOpsV2 core_group = {
     .header = {IFS_FS_GROUP_ABI_V2, sizeof(IfsFsCoreOpsV2),
