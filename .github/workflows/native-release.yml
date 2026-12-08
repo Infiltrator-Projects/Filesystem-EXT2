@@ -14,18 +14,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build tools and pinned Common dependencies
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential binutils cmake git pkg-config libssl-dev libsqlite3-dev dpkg-dev e2fsprogs
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential binutils cmake git pkg-config jq libssl-dev libsqlite3-dev dpkg-dev e2fsprogs
       - name: Qualify portable Debian and generate revision-pinned source-first native RUN
         run: |
           set -euo pipefail
           python3 -m py_compile standalone/build.py standalone/release.py
-          python3 standalone/release.py release
+          cmake -S . -B "$RUNNER_TEMP/qualification" -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/qualification" --parallel 2
+          ctest --test-dir "$RUNNER_TEMP/qualification" --output-on-failure
+          bash standalone/release.sh release
           bootstrap="$(find dist -maxdepth 1 -type f -name '*.run' -print -quit)"
           test -s "$bootstrap"
           test "$(wc -c < "$bootstrap")" -lt 8192
           if grep -aF '__IFS_SOURCE_PAYLOAD_BELOW__' "$bootstrap"; then exit 1; fi
           grep -F "$GITHUB_SHA" "$bootstrap"
-          python3 standalone/check-package.py dist/*.deb --profile portable
+          bash standalone/check-package.sh dist/*.deb --profile portable
           sudo python3 standalone/check-documentation-upgrade.py dist/*.deb
           test "$(find dist -name '*.deb' | wc -l)" = 1
           test "$(find dist -name '*.run' | wc -l)" = 1
@@ -41,7 +44,7 @@ jobs:
           deb_file="$(find "$RUNNER_TEMP/native" -maxdepth 1 -type f -name '*.deb' -print -quit)"
           test -s "$deb_file"
           test "$(dpkg-deb -f "$deb_file" X-Infiltrator-Native-Profile)" = aggressive
-          test "$(dpkg-deb -f "$deb_file" X-Infiltrator-PGO)" = trained-two-pass
+          test "$(dpkg-deb -f "$deb_file" X-Infiltrator-PGO)" = disabled
           test "$(dpkg-deb -f "$deb_file" X-Infiltrator-LTO)" = enabled
           test "$(dpkg-deb -f "$deb_file" X-Infiltrator-Source-Revision)" = "$GITHUB_SHA"
           mkdir -p "$RUNNER_TEMP/installed"
@@ -76,7 +79,7 @@ jobs:
           test "$(find dist -maxdepth 1 -type f -name '*.deb' | wc -l)" = 1
           test "$(find dist -maxdepth 1 -type f -name '*.run' | wc -l)" = 1
           test "$(find dist -maxdepth 1 -type f -name '*.ko' | wc -l)" = 0
-          python3 standalone/check-package.py dist/*.deb --profile portable
+          bash standalone/check-package.sh dist/*.deb --profile portable
           mkdir -p "$RUNNER_TEMP/extracted"
           dpkg-deb -x dist/*.deb "$RUNNER_TEMP/extracted"
           test "$(find "$RUNNER_TEMP/extracted" -type f | wc -l)" = 2
