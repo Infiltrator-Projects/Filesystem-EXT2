@@ -12,9 +12,22 @@ permissions:
   pull-requests: read
 jobs:
   prune:
-    if: ${{ github.event_name == 'push' || github.event.pull_request.merged == true }}
-    runs-on: ubuntu-24.04
+    if: ${{ (github.event_name == 'push' || github.event.pull_request.merged == true) && ((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: [self-hosted, Linux, X64, linux-native]
     steps:
+      - name: Prepare GitHub CLI in job workspace
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v gh >/dev/null 2>&1; then
+            root="$(mktemp -d "$RUNNER_TEMP/release-gh.XXXXXX")"
+            (cd "$root" && apt-get download gh)
+            packages=("$root"/gh_*.deb)
+            test "${#packages[@]}" -eq 1
+            dpkg-deb -x "${packages[0]}" "$root"
+            "$root/usr/bin/gh" --version
+            echo "$root/usr/bin" >> "$GITHUB_PATH"
+          fi
       - name: Delete only already-integrated branches
         env:
           GH_TOKEN: ${{ github.token }}

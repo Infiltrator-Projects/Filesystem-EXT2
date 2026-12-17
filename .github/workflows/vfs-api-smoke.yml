@@ -17,9 +17,16 @@ permissions:
 
 jobs:
   native-vfs:
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, Linux, X64, linux-native]
     timeout-minutes: 30
     steps:
+      - name: Prepare isolated Ubuntu build environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y ca-certificates sudo git curl jq gh unzip zip xz-utils build-essential
       - name: Checkout canonical EXT2 adapter
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v4
 
@@ -82,3 +89,8 @@ jobs:
           path: ${{ runner.temp }}/EXT2-Compile.log
           if-no-files-found: warn
           retention-days: 14
+    container:
+      image: ubuntu:24.04
+    defaults:
+      run:
+        shell: bash
