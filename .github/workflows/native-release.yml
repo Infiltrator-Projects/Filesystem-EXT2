@@ -12,16 +12,16 @@ jobs:
     runs-on: [self-hosted, Linux, X64, linux-native]
     timeout-minutes: 45
     steps:
-      - name: Prepare isolated Ubuntu build environment
+      - name: Verify native temporary directory
         shell: bash
-        run: |
-          set -euo pipefail
-          export DEBIAN_FRONTEND=noninteractive
-          apt-get update
-          apt-get install -y ca-certificates sudo git curl jq gh unzip zip xz-utils build-essential
+        run: test -d /Temporary && test ! -L /Temporary && test -w /Temporary
       - uses: actions/checkout@v4
       - name: Build tools and pinned Common dependencies
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential binutils cmake git pkg-config jq libssl-dev libsqlite3-dev dpkg-dev e2fsprogs
+        run: |
+          for p in build-essential binutils cmake git pkg-config jq libssl-dev libsqlite3-dev dpkg-dev e2fsprogs; do
+            status=$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null || true)
+            [[ "$status" == 'install ok installed' ]] || { echo "::error::Missing native prerequisite $p"; exit 1; }
+          done
       - name: Qualify portable Debian and generate revision-pinned source-first native RUN
         run: |
           set -euo pipefail
@@ -36,7 +36,7 @@ jobs:
           if grep -aF '__IFS_SOURCE_PAYLOAD_BELOW__' "$bootstrap"; then exit 1; fi
           grep -F "$GITHUB_SHA" "$bootstrap"
           bash standalone/check-package.sh dist/*.deb --profile portable
-          sudo python3 standalone/check-documentation-upgrade.py dist/*.deb
+          python3 standalone/check-documentation-upgrade.py dist/*.deb
           test "$(find dist -name '*.deb' | wc -l)" = 1
           test "$(find dist -name '*.run' | wc -l)" = 1
       - name: Prove source-first RUN creates CPU-native Debian with one SO and PDF
@@ -65,11 +65,6 @@ jobs:
           name: native-filesystem-release
           path: dist/*
           if-no-files-found: error
-    container:
-      image: ubuntu:24.04
-    defaults:
-      run:
-        shell: bash
     if: ${{ ((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository) }}
   publish:
     needs: qualify

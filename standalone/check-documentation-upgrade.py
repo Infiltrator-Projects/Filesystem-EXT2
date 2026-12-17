@@ -8,8 +8,6 @@ import tempfile
 
 import build as fsbuild
 
-if os.geteuid() != 0:
-    raise SystemExit("Run this isolated dpkg integration test as root")
 package = Path(sys.argv[1]).resolve()
 with tempfile.TemporaryDirectory(prefix="filesystem-flat-upgrade-") as temporary:
     work = Path(temporary)
@@ -25,10 +23,10 @@ with tempfile.TemporaryDirectory(prefix="filesystem-flat-upgrade-") as temporary
     (image / old).parent.mkdir(parents=True)
     (image / old).write_bytes(b"%PDF-1.4 old manual")
     subprocess.run(["dpkg-deb", "--root-owner-group", "--build", image, work / "old.deb"], check=True)
-    subprocess.run(["dpkg", "--root", system, "--unpack", work / "old.deb"], check=True)
+    subprocess.run(["dpkg", "--force-not-root", "--log=/dev/null", "--root", system, "--unpack", work / "old.deb"], check=True)
     personal = system / "System/Resources/Documentation/Personal.pdf"
     personal.write_bytes(b"personal document")
-    subprocess.run(["dpkg", "--root", system, "--unpack", package], check=True)
+    subprocess.run(["dpkg", "--force-not-root", "--log=/dev/null", "--root", system, "--unpack", package], check=True)
     flat = Path("System/Resources/Documentation") / (fsbuild.REPO + ".pdf")
     assert (system / flat).read_bytes().startswith(b"%PDF-")
     assert not (system / old.parent).exists()
