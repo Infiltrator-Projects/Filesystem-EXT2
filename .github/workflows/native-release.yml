@@ -9,9 +9,16 @@ permissions:
   contents: read
 jobs:
   qualify:
-    runs-on: [self-hosted, Linux, X64, linux-native]
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
+      - name: Prepare hosted build prerequisites
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo install -d -m 1777 /Temporary
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential binutils cmake git pkg-config jq libssl-dev libsqlite3-dev dpkg-dev e2fsprogs
       - name: Verify native temporary directory
         shell: bash
         run: test -d /Temporary && test ! -L /Temporary && test -w /Temporary

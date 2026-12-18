@@ -702,7 +702,13 @@ static int alloc_commit(AllocTxn *t)
     if(t->blocks>v->media.fs.free_blocks ||
        t->inodes>v->media.fs.super.free_inodes_count)return IFS_FS_CORRUPT;
     rc=native_reloc_state(t,2u);
-    if(rc!=IFS_FS_OK){v->mutation_fault=1;return rc;}
+    if(rc!=IFS_FS_OK){
+        /* Only the dirty markers have been touched. Restore the clean
+         * state on every copy before allowing further operations. */
+        if(v->media.fs.state!=1u || native_reloc_state(t,1u)!=IFS_FS_OK)
+            v->mutation_fault=1;
+        return rc;
+    }
     /* Replacement payload must be durable before ownership or an inode
      * pointer can expose it. */
     for(unsigned i=0;i<t->count;++i) {
@@ -1790,6 +1796,12 @@ static int write_file(void *v, const char *path, uint64_t pos,
     if(mounted_session(mounted) && mounted->mutation_fault)return IFS_FS_IO_ERROR;
     if(valid(mounted) && mounted->reloc_plan)return IFS_FS_BUSY;
     if(!valid(mounted) || !path)return IFS_FS_INVALID;
+    if(!mounted->media.writable || (mounted->host.capabilities & IFS_FS_HOST_READ_ONLY))
+        return IFS_FS_ACCESS;
+    /* Foreign 1 KiB layouts support bounded overwrites through the
+     * existing engine. Never run the 4 KiB allocator on those blocks. */
+    if(mounted->media.fs.block_size==1024u)
+        return file_io(v,path,pos,(void *)b,n,1);
     void *work=scratch(mounted);if(!work)return IFS_FS_NO_MEMORY;
     IfsExt2Inode inode;int rc=resolve(mounted,path,&inode,NULL,NULL,work);
     if(rc==IFS_FS_OK)rc=alloc_write_inode(mounted,&inode,pos,b,n);
