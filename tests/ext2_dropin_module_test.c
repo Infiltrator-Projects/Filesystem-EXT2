@@ -265,7 +265,8 @@ int main(void)
         const IfsFsVolumeOpsV2 *label_ops=(const void *)ifs_fs_group_v2(v2,IFS_FS_GROUP_VOLUME);
         char label[17], narrow_label[2]={'X','X'};
         uint32_t label_bytes=UINT32_MAX;
-        if (!label_ops || !label_ops->label || label_ops->set_label ||
+        if (!label_ops || !label_ops->label || !label_ops->set_label ||
+            label_ops->set_label(mounted,"DENIED")!=IFS_FS_UNSUPPORTED ||
             label_ops->label(mounted,label,sizeof(label),&label_bytes)!=IFS_FS_OK ||
             label_bytes!=11u || strcmp(label,"engine-test") ||
             label_ops->label(mounted,narrow_label,sizeof(narrow_label),&label_bytes)!=IFS_FS_NO_SPACE ||
@@ -282,10 +283,16 @@ int main(void)
             return fail("Native V2 EXT2 stat/list/read is incorrect");
         const IfsFsMetadataOpsV2 *meta=(const void *)ifs_fs_group_v2(v2,IFS_FS_GROUP_METADATA);
         IfsFsMetadataV2 metadata={.structure_bytes=sizeof(metadata)};
-        if (!meta || meta->header.capabilities!=IFS_FS_META_GET_MODE ||
-            !meta->get || meta->set ||
+        const IfsFsMetadataV2 update={.structure_bytes=sizeof(update),
+            .mask=IFS_FS_METADATA_MODE,.mode=0600u};
+        const uint64_t required=IFS_FS_META_GET_MODE|IFS_FS_META_GET_TIMES;
+        if (!meta || (meta->header.capabilities & required)!=required ||
+            !meta->get || !meta->set ||
+            meta->set(mounted,"/hello",&update)!=IFS_FS_UNSUPPORTED ||
             meta->get(mounted,"/hello",&metadata)!=IFS_FS_OK ||
-            metadata.mask!=IFS_FS_META_GET_MODE ||
+            metadata.mask!=(IFS_FS_METADATA_MODE|IFS_FS_METADATA_OWNER|IFS_FS_METADATA_GROUP|
+                IFS_FS_METADATA_MODIFIED|IFS_FS_METADATA_ACCESSED|IFS_FS_METADATA_CHANGED|
+                IFS_FS_METADATA_ATTRIBUTES) ||
             metadata.mode!=0100644u || metadata.owner!=1000u || metadata.group!=1000u ||
             meta->get(mounted,"/absent",&metadata)!=IFS_FS_NOT_FOUND)
             return fail("Common V2 EXT2 inode ownership and permissions");

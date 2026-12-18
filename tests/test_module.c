@@ -10,6 +10,8 @@ int main(void)
                           IFS_FS_GROUP_BIT(IFS_FS_GROUP_VOLUME) |
                           IFS_FS_GROUP_BIT(IFS_FS_GROUP_DEFRAG) |
                           IFS_FS_GROUP_BIT(IFS_FS_GROUP_ALLOCATION) |
+                          IFS_FS_GROUP_BIT(IFS_FS_GROUP_HANDLES) |
+                          IFS_FS_GROUP_BIT(IFS_FS_GROUP_FORMAT_PROFILE) |
                           IFS_FS_GROUP_BIT(IFS_FS_GROUP_METADATA))) {
         fputs("EXT2 is not a genuine native V2-only provider\n", stderr);
         return 1;
@@ -18,7 +20,7 @@ int main(void)
         (const IfsFsCoreOpsV2 *)ifs_fs_group_v2(m, IFS_FS_GROUP_CORE);
     if (!core || !core->probe || !core->mount || !core->unmount ||
         !core->stat || !core->directory_entry || !core->read ||
-        !core->write || !core->create || core->truncate || core->remove)
+        !core->write || !core->create || !core->truncate || !core->remove)
         return 1;
     const IfsFsDefragOpsV2 *defrag =
         (const IfsFsDefragOpsV2 *)ifs_fs_group_v2(m, IFS_FS_GROUP_DEFRAG);
@@ -28,7 +30,11 @@ int main(void)
         return 1;
     const IfsFsMetadataOpsV2 *metadata =
         (const IfsFsMetadataOpsV2 *)ifs_fs_group_v2(m, IFS_FS_GROUP_METADATA);
-    if (!metadata || metadata->header.capabilities != IFS_FS_META_GET_MODE ||
-        !metadata->get || metadata->set) return 1;
+    const uint64_t expected = IFS_FS_META_GET_TIMES | IFS_FS_META_GET_MODE |
+        IFS_FS_META_SET_TIMES | IFS_FS_META_SET_MODE | IFS_FS_META_SYMLINK |
+        IFS_FS_META_READLINK | IFS_FS_META_HARDLINK | IFS_FS_META_GET_XATTR |
+        IFS_FS_META_SET_XATTR | IFS_FS_META_GET_ACL | IFS_FS_META_SET_ACL;
+    if (!metadata || metadata->header.capabilities != expected ||
+        !metadata->get || !metadata->set) return 1;
     return 0;
 }

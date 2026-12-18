@@ -103,7 +103,7 @@ int main(int argc,char **argv)
     IfsFsEntryV2 entry={.structure_bytes=sizeof(entry),.name=name,.name_capacity=sizeof(name)};
     CHECK(core->probe(&ro,&v)==IFS_FS_OK && v==2u);
     CHECK(core->mount(&ro,&session,&info)==IFS_FS_OK && session);
-    CHECK(info.variant==2u && info.block_bytes==4096u && info.total_bytes+98u*4096u==m.bytes);
+    CHECK(info.variant==2u && info.block_bytes==4096u && info.total_bytes==m.bytes);
     CHECK(info.free_bytes>0u && info.free_bytes<info.total_bytes);
     CHECK(core->stat(session,"/",&entry)==IFS_FS_OK && entry.type==IFS_FS_ENTRY_DIRECTORY);
     CHECK(core->directory_entry(session,"/",0u,&entry)==IFS_FS_END);
