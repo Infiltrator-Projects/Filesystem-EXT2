@@ -229,7 +229,7 @@ int main(void)
         unsigned int variant = 0u;
 
         if (!ifs_fs_api_v2_valid(v2, "ext2") ||
-            v2->runtime_profiles != IFS_FS_PROFILE_HOSTED)
+            v2->runtime_profiles != (IFS_FS_PROFILE_HOSTED | IFS_FS_PROFILE_FREESTANDING | IFS_FS_PROFILE_FIRMWARE))
             return fail("Native V2-only EXT2 descriptor invalid");
         core = (const IfsFsCoreOpsV2 *)ifs_fs_group_v2(
             v2, IFS_FS_GROUP_CORE);

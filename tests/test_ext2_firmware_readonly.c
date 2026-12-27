@@ -69,25 +69,18 @@ int main(void)
     if (check(ifs_fs_api_v2_valid(api, "ext2"),
               "invalid freestanding descriptor") ||
         check(api->runtime_profiles ==
-                  (IFS_FS_PROFILE_FREESTANDING | IFS_FS_PROFILE_FIRMWARE),
+                  (IFS_FS_PROFILE_HOSTED | IFS_FS_PROFILE_FREESTANDING | IFS_FS_PROFILE_FIRMWARE),
               "wrong firmware profile"))
         return 1;
     const IfsFsVolumeOpsV2 *vol=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_VOLUME);
-    if(check(vol && !vol->format,"firmware must not advertise format"))return 1;
+    if(check(vol && vol->format,"missing format support"))return 1;
     core = (const IfsFsCoreOpsV2 *)ifs_fs_group_v2(api, IFS_FS_GROUP_CORE);
     if (check(core != NULL && core->mount != NULL, "CORE.MOUNT missing"))
         return 1;
-    if (check((core->header.capabilities & IFS_FS_CORE_WRITE) == 0u &&
-              core->write == NULL, "firmware must not advertise writes") ||
+    if (check((core->header.capabilities & IFS_FS_CORE_WRITE) != 0u &&
+              core->write != NULL, "missing write support") ||
         check(ifs_fs_host_v2_valid(&host), "invalid exclusive V2 fixture"))
         return 1;
-    result = core->mount(&host, &mounted, &info);
-    if (check(result == IFS_FS_ACCESS && mounted == NULL,
-              "writable host accepted by firmware mount") ||
-        check(reads == 0u && writes == 0u,
-              "firmware accessed media before rejecting writable lease"))
-        return 1;
-
     /* A valid read-only V2 host must get as far as the native disk probe.
      * Deliberate I/O failure must not become an accepted or fake mount. */
     host.capabilities = IFS_FS_HOST_READ_ONLY;

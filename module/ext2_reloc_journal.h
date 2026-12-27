@@ -17,8 +17,7 @@ static void ej_p32(uint8_t *p,uint32_t n)
 {p[0]=(uint8_t)n;p[1]=(uint8_t)(n>>8);p[2]=(uint8_t)(n>>16);p[3]=(uint8_t)(n>>24);}
 static int ej_hash(const void *p,size_t n,uint8_t out[EJ_HASH])
 {
-    unsigned length=0u;
-    return EVP_Digest(p,n,out,&length,EVP_sha256(),NULL)==1 && length==EJ_HASH ?
+    return fs_digest(p,n,out) ?
            IFS_FS_OK:IFS_FS_IO_ERROR;
 }
 static int jread(const IfsFsHostRuntimeV2 *h,uint32_t block,uint8_t *p)
