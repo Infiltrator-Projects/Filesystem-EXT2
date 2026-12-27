@@ -23,12 +23,22 @@ fi
   echo "Filesystem source configuration missing: script=${BASH_SOURCE[0]} root=$root cwd=$PWD" >&2
   exit 1
 }
-for cmd in jq dpkg-deb readelf nm sha256sum; do
+for cmd in cmp dpkg-deb readelf nm sha256sum; do
   command -v "$cmd" >/dev/null || { echo "Missing build prerequisite: $cmd" >&2; exit 1; }
 done
-repo=$(jq -er '.repository' "$root/standalone/config.json")
-module=$(jq -er '.module' "$root/standalone/config.json")
-abi=$(jq -er '.abi' "$root/standalone/config.json")
+. "$root/standalone/identity.sh"
+repo=$repository
+# Independent metadata must still agree with the packaged identity.
+cmp -s "$root/standalone/config.json" - <<EOF || { echo 'Filesystem metadata mismatch' >&2; exit 1; }
+{
+  "repository": "$repository",
+  "module": "$module",
+  "pdf": "$pdf",
+  "abi": "$abi",
+  "build_system": "cmake",
+  "required_abis": []
+}
+EOF
 [[ "$repo" =~ ^Filesystem-[A-Za-z0-9]+$ && "$module" =~ ^[A-Z0-9]+\.so$ &&
    "$abi" =~ ^infiltrator_filesystem_[a-z0-9_]+$ ]] || {
   echo 'Invalid filesystem identity' >&2; exit 1;

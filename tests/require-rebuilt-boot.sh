@@ -14,12 +14,15 @@ require_rebuilt_boot() {
     curl -fsSL --retry 3 "${headers[@]}" "$api/releases?per_page=100" > "$work/releases.json"
     # This project publishes its BOOT builds as prereleases. /releases/latest
     # excludes all of them. Select the most recently published versioned build.
-    release=$(jq -ce '[.[] | select(.draft == false and (.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$")))] | max_by(.published_at) | select(. != null)' "$work/releases.json")
-    tag=$(jq -er .tag_name <<< "$release")
+    local testdir
+    testdir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+    "${CXX:-c++}" -std=c++17 "$testdir/boot_check.cpp" -o "$work/boot-check"
+    release=$("$work/boot-check" "$work/releases.json")
+    IFS=$'\t' read -r tag sha <<< "$release"
+    [[ -n $tag && -n $sha ]] || return 1
     version=${tag#v}
     package="infiltrator-boot_${version}_amd64.deb"
-    sha=$(jq -er --arg name "$package" '[.assets[] | select(.name==$name)] | select(length==1) | .[0].digest | capture("^sha256:(?<digest>[0-9a-f]{64})$").digest' <<< "$release")
-    lineage=$(curl -fsSL --retry 3 "${headers[@]}" "$api/compare/c98b1ca4622228b5e7a3ae5e3205eca0e0282f7e...$tag" | jq -er .status)
+    lineage=$(curl -fsSL --retry 3 "${headers[@]}" "$api/compare/c98b1ca4622228b5e7a3ae5e3205eca0e0282f7e...$tag" | "$work/boot-check" --lineage)
     case "$lineage" in ahead|identical) ;; *) echo "::error::BOOT $tag is outside the rebuilt source lineage" >&2; return 1 ;; esac
     curl -fsSL --retry 3 "https://github.com/Infiltrator-Projects/Boot/releases/download/$tag/$package" -o "$work/$package"
     printf '%s  %s\n' "$sha" "$work/$package" | sha256sum -c -

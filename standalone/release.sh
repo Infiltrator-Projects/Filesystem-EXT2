@@ -4,9 +4,8 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
-package=infiltrator-filesystem-ext2
-module=EXT2.so
-repository=Filesystem-EXT2
+. "$root/standalone/identity.sh"
+package="infiltrator-${repository,,}"
 version=$(tr -d '\r\n' < VERSION)
 [[ $version =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]] || { echo 'Invalid VERSION' >&2; exit 1; }
 if [ ! -d /Temporary ]; then
@@ -22,16 +21,21 @@ revision() {
 }
 check_tools() {
   local missing=0 cmd
-  for cmd in cc c++ make cmake git jq readelf nm dpkg-deb dpkg-query pkg-config sha256sum tar gzip; do
-    command -v "$cmd" >/dev/null 2>&1 || missing=1
+  for cmd in cc c++ make cmake git readelf nm dpkg-deb dpkg-query pkg-config sha256sum tar gzip; do
+    command -v "$cmd" >/dev/null 2>&1 || { echo "Missing tool $cmd" >&2; missing=1; }
   done
-  for cmd in build-essential binutils cmake git jq pkg-config libssl-dev libsqlite3-dev dpkg-dev; do
-    [[ $(dpkg-query -W -f='${Status}' "$cmd" 2>/dev/null || true) == 'install ok installed' ]] || missing=1
-  done
+  if [[ -f /var/lib/dpkg/status ]]; then
+    for cmd in build-essential binutils cmake git pkg-config libssl-dev libsqlite3-dev dpkg-dev; do
+      [[ $(dpkg-query -W -f='${Status}' "$cmd" 2>/dev/null || true) == 'install ok installed' ]] || { echo "Missing package $cmd" >&2; missing=1; }
+    done
+  else
+    # Builds in a compiler sysroot have no Debian status file.
+    pkg-config --exists openssl sqlite3 || missing=1
+  fi
   if ((missing)); then
     [[ $1 == install ]] || { echo 'Missing native EXT2 build prerequisites' >&2; exit 1; }
-    if ((EUID != 0)); then sudo apt-get update; sudo apt-get install -y --no-install-recommends build-essential binutils cmake git jq pkg-config libssl-dev libsqlite3-dev dpkg-dev;
-    else apt-get update; apt-get install -y --no-install-recommends build-essential binutils cmake git jq pkg-config libssl-dev libsqlite3-dev dpkg-dev; fi
+    if ((EUID != 0)); then sudo apt-get update; sudo apt-get install -y --no-install-recommends build-essential binutils cmake git pkg-config libssl-dev libsqlite3-dev dpkg-dev;
+    else apt-get update; apt-get install -y --no-install-recommends build-essential binutils cmake git pkg-config libssl-dev libsqlite3-dev dpkg-dev; fi
   fi
 }
 runtime_deps() {
