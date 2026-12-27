@@ -56,11 +56,15 @@ fi
    "$(dpkg-deb -f "$package" X-Infiltrator-Source-Revision)" == "$revision" ]] || {
   echo 'Debian package identity, profile or source revision mismatch' >&2; exit 1;
 }
-if [ ! -d /Temporary ]; then
+# The publishing runner owns its own isolated scratch directory.
+scratch=/Temporary
+if [[ ${GITHUB_ACTIONS:-} == true && -n ${RUNNER_TEMP:-} ]]; then
+  scratch=$RUNNER_TEMP
+elif [ ! -d /Temporary ]; then
   if [ "$(id -u)" -eq 0 ]; then install -d -m 1777 /Temporary; else sudo install -d -m 1777 /Temporary; fi
 fi
-[ -d /Temporary ] && [ ! -L /Temporary ] && [ -w /Temporary ] || { echo "Invalid /Temporary workspace" >&2; exit 1; }
-work=$(mktemp -d /Temporary/ext2.XXXXXXXX)
+[[ $scratch == /* && -d $scratch && ! -L $scratch && -w $scratch ]] || { echo "Invalid package workspace" >&2; exit 1; }
+work=$(mktemp -d "$scratch/ext2.XXXXXXXX")
 export TMPDIR="$work" TMP="$work" TEMP="$work"
 trap 'rm -rf -- "$work"' EXIT
 dpkg-deb -x "$package" "$work"
