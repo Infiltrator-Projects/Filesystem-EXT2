@@ -208,7 +208,23 @@ int main(int argc,char **argv)
     int ws=0;
     CHECK(waitpid(child,&ws,0)==child && WIFEXITED(ws) && WEXITSTATUS(ws)==86);
     session=NULL;
+    const unsigned before_recovery=m.writes;
     CHECK(core->mount(&ro,&session,&info)==IFS_FS_ACCESS && !session);
+    CHECK(m.writes==before_recovery);
+    IfsFsHostRuntimeV2 nondurable=h;
+    nondurable.capabilities&=~IFS_FS_HOST_DURABLE;
+    CHECK(core->mount(&nondurable,&session,&info)!=IFS_FS_OK && !session);
+    CHECK(m.writes==before_recovery);
+    /* A relocation never creates a new inode. A set bit for a previously
+     * free inode with no directory owner must stop automatic repair. */
+    const off_t inode_end=3*4096+127;
+    uint8_t old_byte=0;
+    CHECK(pread(m.fd,&old_byte,1,inode_end)==1 && !(old_byte&0x80u));
+    const uint8_t orphan=(uint8_t)(old_byte|0x80u);
+    CHECK(pwrite(m.fd,&orphan,1,inode_end)==1);
+    CHECK(core->mount(&h,&session,&info)==IFS_FS_CORRUPT && !session);
+    CHECK(m.writes==before_recovery);
+    CHECK(pwrite(m.fd,&old_byte,1,inode_end)==1);
     CHECK(core->mount(&h,&session,&info)==IFS_FS_OK && session);
     uint64_t replayed=0u;
     CHECK(map->recover(session,0u,&replayed)==IFS_FS_OK && replayed==1u);

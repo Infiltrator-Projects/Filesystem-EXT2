@@ -245,6 +245,10 @@ static int guarded_probe(const IfsFsHostRuntimeV2 *h, uint32_t *variant)
 }
 
 
+#if !defined(IFS_EXT2_FIRMWARE_BUILD)
+static int recover_native_mount(CommonVolume *v);
+#endif
+
 static int mount(const IfsFsHostRuntimeV2 *h, void **out,
                  IfsFsVolumeInfoV2 *info)
 {
@@ -286,6 +290,29 @@ static int mount(const IfsFsHostRuntimeV2 *h, void **out,
     allow_write = !(h->capabilities & IFS_FS_HOST_READ_ONLY) &&
         (h->capabilities & IFS_FS_HOST_EXCLUSIVE) && h->write_at && h->flush;
     result = engine()->mount(&v->media, &io, allow_write);
+#if !defined(IFS_EXT2_FIRMWARE_BUILD)
+    /* An interrupted native relocation deliberately leaves EXT2_ERROR_FS.
+     * Decode again with the bounded host adapter. Only a successful open
+     * and an exclusive, durable lease may enter ownership reconstruction.
+     * This private view is never registered as a client session. */
+    if (result == IFS_EXT2_ERROR_UNSUPPORTED &&
+        ifs_ext2_open(&v->media.fs, &io.device) == IFS_EXT2_OK &&
+        v->media.fs.byte_size <= io.volume_bytes && v->media.fs.state == 2u) {
+        int rc = IFS_FS_ACCESS;
+        if (allow_write && (h->capabilities & IFS_FS_HOST_DURABLE)) {
+            v->media.host = io;
+            v->media.mounted = 1u;
+            rc = recover_native_mount(v);
+            v->media.mounted = 0u;
+        }
+        if (rc != IFS_FS_OK) {
+            h->release(h->context, v);
+            return rc;
+        }
+        ++v->mount_recovered;
+        result = engine()->mount(&v->media, &io, allow_write);
+    }
+#endif
     if (result != IFS_EXT2_OK) {
         h->release(h->context, v);
         return status(result);
@@ -2370,7 +2397,9 @@ static int reloc_snapshot(CommonVolume *v,RelocPlan **out,uint8_t **bitmap,
         for(uint32_t k=0;k<1024u;++k) {
             const uint32_t i=g*1024u+k;
             const int bit=reloc_bit(map,k);
-            if(!recovering && bit!=(i<10u || reloc_bit(inodes,i))) {
+            /* A block move cannot legitimately orphan an inode. Refuse
+             * ambiguous allocation rather than silently freeing a file. */
+            if(bit!=(i<10u || reloc_bit(inodes,i))) {
                 rc=IFS_FS_CORRUPT;goto done;
             }
             if(!(i<10u || reloc_bit(inodes,i)))++count;
@@ -2401,7 +2430,9 @@ static int reloc_snapshot(CommonVolume *v,RelocPlan **out,uint8_t **bitmap,
             }
             rc=jwrite(&v->host,base+2u,map);if(rc!=IFS_FS_OK)goto done;
             alloc_p16(gdt+g*32u+12u,free_count);free_total+=free_count;
-            memset(map,0,sizeof(map));uint32_t free_inode_count=0u;
+            /* Bits beyond the 1024 usable inodes are reserved on disk. */
+            memset(map,0,128u);memset(map+128u,0xff,sizeof(map)-128u);
+            uint32_t free_inode_count=0u;
             for(uint32_t k=0u;k<1024u;++k){
                 const uint32_t inode=g*1024u+k;
                 if(inode<10u || reloc_bit(inodes,inode))reloc_mark(map,k);
@@ -2658,6 +2689,19 @@ done:
  * this lease, once, and confirms that no dirty journal remains. A failed
  * in-session mutation requires a fresh exclusive mount to discard stale
  * caches before replay; never recover under a live relocation plan. */
+static int recover_native_mount(CommonVolume *v)
+{
+    RelocPlan *snapshot=NULL;
+    uint8_t *used=NULL,sb[ALLOC_BS],journal[ALLOC_BS];
+    uint32_t total=0;
+    int rc=ej_load(&v->host,sb,journal,&total);
+    if(rc!=IFS_FS_NOT_FOUND)return rc==IFS_FS_OK?IFS_FS_CORRUPT:rc;
+    rc=reloc_snapshot(v,&snapshot,&used,1);
+    if(used)v->host.release(v->host.context,used);
+    reloc_free(v,snapshot);
+    return rc;
+}
+
 static int guarded_reloc_recover(void *volume,uint32_t flags,uint64_t *repaired)
 {
     if(repaired)*repaired=0u;
