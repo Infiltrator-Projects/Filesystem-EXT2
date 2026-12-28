@@ -67,6 +67,27 @@ jobs:
           test -s "$RUNNER_TEMP/installed/System/Filesystems/$FS_SO"
           test -s "$RUNNER_TEMP/installed/System/Resources/Documentation/$FS_REPO.pdf"
           readelf -Ws "$RUNNER_TEMP/installed/System/Filesystems/$FS_SO" | grep -F "$FS_ABI"
+      - uses: actions/checkout@v4
+        with:
+          repository: Infiltrator-Projects/BOOT
+          ref: c6cb32a05b18610af43f84dd8d33e53874f2e360
+          path: .boot
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Infiltrator-Projects/Libraries
+          ref: 75a99474380a886ca7e8e29205d7e46ebd9f01d0
+          path: .exchange-common
+          persist-credentials: false
+      - name: Exchange EXT2 media with Linux and BOOT and reject damaged sparse groups
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/portable"
+          dpkg-deb -x dist/*.deb "$RUNNER_TEMP/portable"
+          sha256sum "$RUNNER_TEMP/portable/System/Filesystems/EXT2.so"
+          for build in portable installed; do
+            bash tests/sparse-exchange.sh "$RUNNER_TEMP/$build/System/Filesystems/EXT2.so"
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: native-filesystem-release

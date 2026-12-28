@@ -615,6 +615,7 @@ typedef struct { uint32_t number; uint8_t *before,*after; int dirty; } AllocPatc
 typedef struct {
     CommonVolume *v;
     AllocPatch patches[ALLOC_PATCHES];
+    uint8_t verified[16];
     unsigned count;
     uint32_t blocks,inodes,freed_blocks,freed_inodes,hint;
 } AllocTxn;
@@ -700,6 +701,57 @@ static int alloc_profile(CommonVolume *v)
         return IFS_FS_ACCESS;
     return IFS_FS_OK;
 }
+/* A clean mke2fs sparse-super volume has a different inode density,
+ * backup policy and reserved GDT area. Qualify namespace changes here.
+ * Recovery, resize, defrag and raw attribute walkers retain their own
+ * original bounds and never infer those offsets from a read-only probe. */
+static int sparse_layout(const CommonVolume *v)
+{return (v->media.fs.feature_ro_compat&IFS_EXT2_FEATURE_RO_COMPAT_SPARSE_SUPER)!=0;}
+static int namespace_profile(CommonVolume *v)
+{
+    int rc=alloc_profile(v);
+    if(rc!=IFS_FS_UNSUPPORTED || !sparse_layout(v))return rc;
+    const IfsExt2Volume *f=&v->media.fs;
+    if(f->block_size!=ALLOC_BS || f->inode_size!=256u ||
+       f->first_data_block || f->blocks_per_group!=32768u ||
+       !f->group_count || f->group_count>128u || f->descriptor_size!=32u ||
+       f->inodes_per_group<16u || f->inodes_per_group>32768u ||
+       f->inodes_per_group%16u || f->total_inodes!=f->group_count*f->inodes_per_group ||
+       f->super.inode_table_blocks_per_group!=f->inodes_per_group/16u ||
+       (f->feature_compat&~0x38u) || f->feature_incompat!=2u ||
+       f->feature_ro_compat!=3u || f->super.first_inode!=11u ||
+       f->state!=1u || v->host.logical_sector_bytes>ALLOC_BS)
+        return IFS_FS_UNSUPPORTED;
+    if(!v->media.writable || (v->host.capabilities&IFS_FS_HOST_READ_ONLY) ||
+       !(v->host.capabilities&IFS_FS_HOST_EXCLUSIVE) ||
+       !(v->host.capabilities&IFS_FS_HOST_DURABLE))return IFS_FS_ACCESS;
+    return IFS_FS_OK;
+}
+static int sparse_copy_group(uint32_t group)
+{
+    if(group<=1u)return 1;
+    for(uint32_t divisor=3;divisor<=7;divisor+=2){
+        uint32_t n=group;
+        while(!(n%divisor))n/=divisor;
+        if(n==1)return 1;
+    }
+    return 0;
+}
+/* All allocated/dirty payload blocks pass through alloc_group, which
+ * stages the single primary descriptor block before any reference. */
+static uint32_t group_map(const AllocTxn *t,uint32_t group,unsigned inode)
+{
+    if(!sparse_layout(t->v))return group*32768u+2u+inode;
+    for(unsigned i=0;i<t->count;++i)
+        if(t->patches[i].number==1u)
+            return alloc_u32(t->patches[i].before+group*32u+inode*4u);
+    return UINT32_MAX;
+}
+static int alloc_control(const AllocTxn *t,uint32_t block)
+{
+    return block<=1u || block==group_map(t,block/32768u,0u) ||
+           block==group_map(t,block/32768u,1u);
+}
 static void alloc_release(AllocTxn *t)
 {
     for(unsigned i=0;i<t->count;++i)
@@ -752,8 +804,7 @@ static int alloc_commit(AllocTxn *t)
      * native recovery reconstructs, but cannot expose unallocated data. */
     for(unsigned i=0u;rc==IFS_FS_OK && (t->blocks || t->inodes) && i<t->count;++i){
         AllocPatch *p=&t->patches[i];
-        if(!p->dirty || (p->number>1u && p->number%32768u!=2u &&
-                         p->number%32768u!=3u))continue;
+        if(!p->dirty || !alloc_control(t,p->number))continue;
         if(p->number==0u)alloc_p16(p->after+1024u+58u,2u);
         rc=ifs_fs_host_write_bytes_v2(h,(uint64_t)p->number*ALLOC_BS,p->after,ALLOC_BS);
         if(rc!=IFS_FS_OK)break;
@@ -765,8 +816,7 @@ static int alloc_commit(AllocTxn *t)
         AllocPatch *p=&t->patches[i];
         if(!p->dirty || native_reloc_transition(t,p->number,0,1) ||
            native_reloc_transition(t,p->number,1,0) ||
-           p->number<=1u || p->number%32768u==2u ||
-           p->number%32768u==3u)continue;
+           alloc_control(t,p->number))continue;
         rc=ifs_fs_host_write_bytes_v2(h,(uint64_t)p->number*ALLOC_BS,p->after,ALLOC_BS);
     }
     if(rc==IFS_FS_OK && h->flush(h->context)!=0)rc=IFS_FS_IO_ERROR;
@@ -775,8 +825,7 @@ static int alloc_commit(AllocTxn *t)
     for(unsigned i=0u;rc==IFS_FS_OK && (t->freed_blocks || t->freed_inodes) &&
                          i<t->count;++i){
         AllocPatch *p=&t->patches[i];
-        if(!p->dirty || (p->number>1u && p->number%32768u!=2u &&
-                         p->number%32768u!=3u))continue;
+        if(!p->dirty || !alloc_control(t,p->number))continue;
         rc=ifs_fs_host_write_bytes_v2(h,(uint64_t)p->number*ALLOC_BS,p->after,ALLOC_BS);
         if(rc!=IFS_FS_OK)break;
         if(p->number==1u)rc=native_reloc_gdt(v,p->after);
@@ -814,7 +863,10 @@ static int native_reloc_state(AllocTxn *t,uint16_t state)
 {
     const IfsFsHostRuntimeV2 *h=&t->v->host;
     uint8_t raw[1024u];
-    for(uint32_t g=0u;g<t->v->media.fs.group_count;++g){
+    /* Linux maintains the live counters and state in the primary.
+     * Groups without superblocks can start with a live allocation map. */
+    const uint32_t copies=sparse_layout(t->v)?1u:t->v->media.fs.group_count;
+    for(uint32_t g=0u;g<copies;++g){
         uint64_t at=g?(uint64_t)g*32768u*ALLOC_BS:1024u;
         int rc=ifs_fs_host_read_bytes_v2(h,at,raw,sizeof(raw));
         if(rc!=IFS_FS_OK)return rc;
@@ -826,6 +878,7 @@ static int native_reloc_state(AllocTxn *t,uint16_t state)
 }
 static int native_reloc_gdt(CommonVolume *v,const uint8_t gdt[ALLOC_BS])
 {
+    if(sparse_layout(v))return IFS_FS_OK;
     const IfsFsHostRuntimeV2 *h=&v->host;
     for(uint32_t g=1u;g<v->media.fs.group_count;++g){
         int rc=ifs_fs_host_write_bytes_v2(h,
@@ -836,6 +889,7 @@ static int native_reloc_gdt(CommonVolume *v,const uint8_t gdt[ALLOC_BS])
 }
 static int native_reloc_super(CommonVolume *v,const uint8_t primary[ALLOC_BS])
 {
+    if(sparse_layout(v))return IFS_FS_OK;
     const IfsFsHostRuntimeV2 *h=&v->host;uint8_t backup[1024u];
     for(uint32_t g=1u;g<v->media.fs.group_count;++g){
         uint64_t at=(uint64_t)g*32768u*ALLOC_BS;
@@ -851,7 +905,7 @@ static int native_reloc_super(CommonVolume *v,const uint8_t primary[ALLOC_BS])
 static int native_reloc_transition(const AllocTxn *t,uint32_t block,
                                    int before,int after)
 {
-    const uint32_t bitmap=block/32768u*32768u+2u,bit=block%32768u;
+    const uint32_t bitmap=group_map(t,block/32768u,0u),bit=block%32768u;
     for(unsigned i=0u;i<t->count;++i){
         const AllocPatch *p=&t->patches[i];
         if(p->number!=bitmap)continue;
@@ -943,6 +997,48 @@ fail:
     v->mutation_fault=1;return rc;
 }
 
+static uint32_t group_prefix(const IfsExt2Volume *f,const uint8_t *d,uint32_t group)
+{return alloc_u32(d+8u)-group*32768u+f->super.inode_table_blocks_per_group;}
+
+/* Check both bitmaps including the reserved GDT, padding bits, inode
+ * table and group counters before touching an mke2fs allocation group. */
+static int sparse_group(AllocTxn *t,uint32_t group,const uint8_t *d,uint32_t span)
+{
+    const IfsExt2Volume *f=&t->v->media.fs;
+    const uint8_t mask=(uint8_t)(1u<<(group%8u));
+    if(t->verified[group/8u]&mask)return IFS_FS_OK;
+    AllocPatch *sb;
+    int rc=alloc_patch(t,0u,&sb);if(rc)return rc;
+    const uint8_t *super=sb->before+1024u;
+    const uint32_t reserved=alloc_u16(super+206u);
+    if(alloc_u16(super+56u)!=0xef53u || alloc_u16(super+58u)!=1u ||
+       alloc_u32(super+12u)!=f->free_blocks ||
+       alloc_u32(super+16u)!=f->super.free_inodes_count ||
+       (reserved && !(f->feature_compat&0x10u)) || reserved>1024u)
+        return IFS_FS_CORRUPT;
+    const uint32_t head=sparse_copy_group(group)?2u+reserved:0u;
+    const uint32_t bitmap=group*32768u+head;
+    const uint32_t prefix=head+2u+f->super.inode_table_blocks_per_group;
+    if(span<=prefix || alloc_u32(d)!=bitmap || alloc_u32(d+4)!=bitmap+1u ||
+       alloc_u32(d+8)!=bitmap+2u || alloc_u16(d+16u)>f->inodes_per_group ||
+       (alloc_u16(d+18u)&~4u))return IFS_FS_CORRUPT;
+    for(unsigned inode=0;inode<2;++inode){
+        AllocPatch *map;
+        rc=alloc_patch(t,bitmap+inode,&map);if(rc)return rc;
+        uint32_t free_count=0;
+        uint32_t lo=inode?(group?0u:10u):prefix;
+        uint32_t hi=inode?f->inodes_per_group:span;
+        for(uint32_t k=0;k<32768u;++k){
+            if(map->before[k/8u]&(1u<<(k%8u)))continue;
+            if(k<lo || k>=hi)return IFS_FS_CORRUPT;
+            ++free_count;
+        }
+        if(free_count!=alloc_u16(d+12u+inode*2u))return IFS_FS_CORRUPT;
+    }
+    t->verified[group/8u]|=mask;
+    return IFS_FS_OK;
+}
+
 /* Validate primary descriptors against the exact native formatter
  * layout, and require reserved metadata bits to remain allocated. */
 static int alloc_group(AllocTxn *t,uint32_t group,AllocPatch **gdt,
@@ -955,6 +1051,7 @@ static int alloc_group(AllocTxn *t,uint32_t group,AllocPatch **gdt,
     const uint32_t base=group*32768u;
     uint64_t left=f->total_blocks-base;
     *span=left>32768u?32768u:(uint32_t)left;
+    if(sparse_layout(t->v))return sparse_group(t,group,*d,*span);
     if(*span<=68u || alloc_u32(*d)!=base+2u ||
        alloc_u32(*d+4)!=base+3u || alloc_u32(*d+8)!=base+4u ||
        alloc_u16(*d+12)>*span-68u || alloc_u16(*d+14)>1024u)
@@ -974,7 +1071,8 @@ static int alloc_new(AllocTxn *t,int inode,uint32_t *number)
         if(!count)continue;
         rc=alloc_patch(t,alloc_u32(d+(inode?4u:0u)),&map);
         if(rc!=IFS_FS_OK)return rc;
-        uint32_t lo=inode?(g?0u:10u):68u,hi=inode?1024u:span;
+        uint32_t lo=inode?(g?0u:10u):group_prefix(f,d,g);
+        uint32_t hi=inode?f->inodes_per_group:span;
         for(uint32_t k=0;k<lo;++k)
             if(!(map->after[k/8u]&(1u<<(k%8u))))return IFS_FS_CORRUPT;
         uint32_t first=!inode && g==start && t->hint%32768u>=lo &&
@@ -989,7 +1087,7 @@ static int alloc_new(AllocTxn *t,int inode,uint32_t *number)
             map->after[k/8u]|=mask;map->dirty=1;
             alloc_p16(d+(inode?14u:12u),count-1u);gd->dirty=1;
             alloc_p32(total,alloc_u32(total)-1u);sb->dirty=1;
-            if(inode){*number=g*1024u+k+1u;++t->inodes;}
+            if(inode){*number=g*f->inodes_per_group+k+1u;++t->inodes;}
             else {
                 *number=g*32768u+k;t->hint=*number+1u;++t->blocks;
                 AllocPatch *p;rc=alloc_patch(t,*number,&p);
@@ -1005,9 +1103,16 @@ static int alloc_new(AllocTxn *t,int inode,uint32_t *number)
 static int alloc_inode(AllocTxn *t,uint32_t n,AllocPatch **p,uint8_t **raw)
 {
     if(!n || n>t->v->media.fs.total_inodes)return IFS_FS_CORRUPT;
-    const uint32_t g=(n-1u)/1024u,k=(n-1u)%1024u;
+    const uint32_t ipg=t->v->media.fs.inodes_per_group;
+    const uint32_t g=(n-1u)/ipg,k=(n-1u)%ipg;
     AllocPatch *gd;uint8_t *d;uint32_t span;
     int rc=alloc_group(t,g,&gd,&d,&span);if(rc!=IFS_FS_OK)return rc;
+    if(sparse_layout(t->v)){
+        if(n<11u && n!=2u)return IFS_FS_CORRUPT;
+        AllocPatch *allocated;
+        rc=alloc_patch(t,alloc_u32(d+4u),&allocated);if(rc)return rc;
+        if(!(allocated->after[k/8u]&(1u<<(k%8u))))return IFS_FS_CORRUPT;
+    }
     rc=alloc_patch(t,alloc_u32(d+8)+k/16u,p);
     if(rc==IFS_FS_OK)*raw=(*p)->after+(k%16u)*256u;
     return rc;
@@ -1015,25 +1120,27 @@ static int alloc_inode(AllocTxn *t,uint32_t n,AllocPatch **p,uint8_t **raw)
 static int alloc_checked(AllocTxn *t,uint32_t n,AllocPatch **out)
 {
     const IfsExt2Volume *f=&t->v->media.fs;
-    if(n>=f->total_blocks || n%32768u<68u)return IFS_FS_CORRUPT;
+    if(n>=f->total_blocks)return IFS_FS_CORRUPT;
     AllocPatch *gd,*map;uint8_t *d;uint32_t span;
     int rc=alloc_group(t,n/32768u,&gd,&d,&span);if(rc!=IFS_FS_OK)return rc;
     rc=alloc_patch(t,alloc_u32(d),&map);if(rc!=IFS_FS_OK)return rc;
     uint32_t k=n%32768u;
+    if(k<group_prefix(f,d,n/32768u))return IFS_FS_CORRUPT;
     if(!(map->after[k/8u]&(1u<<(k%8u))))return IFS_FS_CORRUPT;
     return alloc_patch(t,n,out);
 }
 static int alloc_free_block(AllocTxn *t,uint32_t n)
 {
     const IfsExt2Volume *f=&t->v->media.fs;
-    if(n>=f->total_blocks || n%32768u<68u)return IFS_FS_CORRUPT;
+    if(n>=f->total_blocks)return IFS_FS_CORRUPT;
     AllocPatch *gd,*map,*sb;uint8_t *d;uint32_t span;
     int rc=alloc_group(t,n/32768u,&gd,&d,&span);if(rc!=IFS_FS_OK)return rc;
     const uint32_t k=n%32768u;
-    if(k>=span)return IFS_FS_CORRUPT;
+    uint32_t prefix=group_prefix(f,d,n/32768u);
+    if(k<prefix || k>=span)return IFS_FS_CORRUPT;
     rc=alloc_patch(t,alloc_u32(d),&map);if(rc!=IFS_FS_OK)return rc;
     const uint8_t mask=(uint8_t)(1u<<(k%8u));
-    if(!(map->after[k/8u]&mask) || alloc_u16(d+12u)>=span-68u)
+    if(!(map->after[k/8u]&mask) || alloc_u16(d+12u)>=span-prefix)
         return IFS_FS_CORRUPT;
     rc=alloc_patch(t,0u,&sb);if(rc!=IFS_FS_OK)return rc;
     uint32_t total=alloc_u32(sb->after+1024u+12u);
@@ -1046,12 +1153,13 @@ static int alloc_free_block(AllocTxn *t,uint32_t n)
 static int alloc_free_inode(AllocTxn *t,uint32_t n,int directory)
 {
     if(n<11u || n>t->v->media.fs.total_inodes)return IFS_FS_CORRUPT;
-    const uint32_t g=(n-1u)/1024u,k=(n-1u)%1024u;
+    const uint32_t ipg=t->v->media.fs.inodes_per_group;
+    const uint32_t g=(n-1u)/ipg,k=(n-1u)%ipg;
     AllocPatch *gd,*map,*sb;uint8_t *d;uint32_t span;
     int rc=alloc_group(t,g,&gd,&d,&span);if(rc!=IFS_FS_OK)return rc;
     rc=alloc_patch(t,alloc_u32(d+4u),&map);if(rc!=IFS_FS_OK)return rc;
     const uint8_t mask=(uint8_t)(1u<<(k%8u));
-    if(!(map->after[k/8u]&mask) || alloc_u16(d+14u)>=1024u)
+    if(!(map->after[k/8u]&mask) || alloc_u16(d+14u)>=ipg)
         return IFS_FS_CORRUPT;
     uint32_t dirs=alloc_u16(d+16u);
     if(directory && !dirs)return IFS_FS_CORRUPT;
@@ -1200,7 +1308,7 @@ static int alloc_parent(CommonVolume *v,const char *path,IfsExt2Inode *parent,
 static int alloc_create(void *volume,const char *path,uint32_t type)
 {
     CommonVolume *v=session_lookup(volume);
-    int rc=alloc_profile(v);if(rc!=IFS_FS_OK)return rc;
+    int rc=namespace_profile(v);if(rc!=IFS_FS_OK)return rc;
     if(v->reloc_plan)return IFS_FS_BUSY;
     const int directory=type==IFS_FS_ENTRY_DIRECTORY;
     uint32_t mode=0u;uint8_t dir_type=0u;
@@ -1252,7 +1360,7 @@ static int alloc_create(void *volume,const char *path,uint32_t type)
         if(links==UINT16_MAX){rc=IFS_FS_NO_SPACE;goto release;}
         alloc_p16(rr+26u,links+1u);rp->dirty=1;
         AllocPatch *gd;uint8_t *desc;uint32_t span;
-        rc=alloc_group(&t,(ino-1u)/1024u,&gd,&desc,&span);
+        rc=alloc_group(&t,(ino-1u)/v->media.fs.inodes_per_group,&gd,&desc,&span);
         if(rc!=IFS_FS_OK)goto release;
         uint32_t used=alloc_u16(desc+16u);
         if(used==UINT16_MAX){rc=IFS_FS_CORRUPT;goto release;}
@@ -1324,7 +1432,7 @@ static int rename_remove_entry(AllocTxn *t,AllocPatch *ip,uint8_t *raw,
 static int alloc_remove(void *volume,const char *path)
 {
     CommonVolume *v=session_lookup(volume);
-    int rc=alloc_profile(v);if(rc!=IFS_FS_OK)return rc;
+    int rc=namespace_profile(v);if(rc!=IFS_FS_OK)return rc;
     if(v->reloc_plan)return IFS_FS_BUSY;
     if(v->open_handles)return IFS_FS_BUSY;
     void *work=scratch(v);if(!work)return IFS_FS_NO_MEMORY;
@@ -1467,7 +1575,7 @@ static int guarded_alloc_remove(void *volume,const char *path)
 static int alloc_resize_inode(CommonVolume *v,const IfsExt2Inode *inode,
                               uint64_t bytes)
 {
-    int rc=alloc_profile(v);if(rc!=IFS_FS_OK)return rc;
+    int rc=namespace_profile(v);if(rc!=IFS_FS_OK)return rc;
     if(v->reloc_plan)return IFS_FS_BUSY;
     if(!inode || ifs_ext2_inode_type(inode)!=IFS_EXT2_NODE_REGULAR || inode->flags ||
        (bytes && (bytes-1u)/ALLOC_BS>UINT32_MAX))return IFS_FS_UNSUPPORTED;
@@ -1487,7 +1595,7 @@ static int alloc_resize_inode(CommonVolume *v,const IfsExt2Inode *inode,
 static int alloc_truncate(void *volume,const char *path,uint64_t bytes)
 {
     CommonVolume *v=session_lookup(volume);
-    int rc=alloc_profile(v);if(rc!=IFS_FS_OK)return rc;
+    int rc=namespace_profile(v);if(rc!=IFS_FS_OK)return rc;
     void *work=scratch(v);if(!work)return IFS_FS_NO_MEMORY;
     IfsExt2Inode inode;rc=resolve(v,path,&inode,NULL,NULL,work);
     if(rc==IFS_FS_OK)rc=alloc_resize_inode(v,&inode,bytes);
@@ -1590,7 +1698,7 @@ static int rename_dotdot(AllocTxn *t,AllocPatch *ip,uint8_t *raw,
 static int alloc_rename(void *volume,const char *old_path,const char *new_path)
 {
     CommonVolume *v=session_lookup(volume);
-    int rc=alloc_profile(v);if(rc!=IFS_FS_OK)return rc;
+    int rc=namespace_profile(v);if(rc!=IFS_FS_OK)return rc;
     if(v->reloc_plan)return IFS_FS_BUSY;
     if(!old_path || !new_path)return IFS_FS_INVALID;
     if(!strcmp(old_path,new_path))return IFS_FS_OK;
@@ -1772,7 +1880,7 @@ static int guarded_alloc_rename(void *volume,const char *old_path,
 static int alloc_write_inode(CommonVolume *v,const IfsExt2Inode *inode,
                              uint64_t pos,const void *data,uint32_t length)
 {
-    int rc=alloc_profile(v);if(rc!=IFS_FS_OK)return rc;
+    int rc=namespace_profile(v);if(rc!=IFS_FS_OK)return rc;
     if(v->reloc_plan)return IFS_FS_BUSY;
     if(!length)return IFS_FS_OK;
     if(!data)return IFS_FS_INVALID;

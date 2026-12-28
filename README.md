@@ -23,6 +23,8 @@ Superblock and group descriptors locate inode and block allocation bitmaps and i
 
 ## 3. Common V2 implementation and capabilities
 
+On clean 4 KiB EXT2 volumes created by mke2fs, file operations also accept sparse-super groups with 256-byte inodes, contiguous group metadata and a single primary descriptor block. The allocator checks the reserved descriptor space and both allocation bitmaps before use. The directory index feature may be present, but an indexed parent is outside this writer's supported set. Online resizing, recovery and relocation retain their original geometry restrictions. A dirty sparse-super volume requires independent filesystem checking.
+
 The hosted Common V2 descriptor exposes probe, mount/unmount, stat, directory listing, read, write and create; volume query, sync, label read and native format; mode retrieval; allocation mapping; and extent mapping plus relocation plan, execute, verify and recovery. The freestanding read-only build excludes hosted mutation and relocation. These are declared operations, not a claim of complete EXT2 mutation or recovery across all media; the native engine's per-operation feature and integrity restrictions apply. The canonical entry point is `infiltrator_filesystem_api_v2`. Consumers must negotiate the actual profile and operation masks and use bounded, partition-relative host I/O. A source-level callback does not by itself establish that every format variant or host profile is qualified.
 
 ## 4. Integrity, mutation, allocation and recovery
