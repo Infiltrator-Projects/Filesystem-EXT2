@@ -38,20 +38,15 @@ check_tools() {
     else apt-get update; apt-get install -y --no-install-recommends build-essential binutils cmake git pkg-config libssl-dev libsqlite3-dev dpkg-dev; fi
   fi
 }
-runtime_deps() {
-  local so=$1 lib result=libc6
-  local seen=' '
-  while IFS= read -r lib; do
-    case $lib in
-      libc.so.6|libpthread.so.0|libm.so.6|ld-linux-x86-64.so.2) ;;
-      libcrypto.so.3) if [[ $seen != *" crypto "* ]]; then result="$result, libssl3t64 | libssl3";seen="$seen crypto ";fi;;
-      libsqlite3.so.0) if [[ $seen != *" sqlite "* ]]; then result="$result, libsqlite3-0";seen="$seen sqlite ";fi;;
-      libstdc++.so.6) if [[ $seen != *" stdcpp "* ]]; then result="$result, libstdc++6";seen="$seen stdcpp ";fi;;
-      libgcc_s.so.1) if [[ $seen != *" gcc "* ]]; then result="$result, libgcc-s1";seen="$seen gcc ";fi;;
-      *) echo "Unexpected EXT2 runtime library: $lib" >&2; return 1;;
-    esac
-  done < <(readelf -d "$so" | sed -n 's/.*Shared library: \[\([^]]*\)\].*/\1/p')
-  printf '%s\n' "$result"
+require_standalone_driver() {
+  # Packaging tools run on the build host. The filesystem has no host runtime.
+  local so=$1 dynamic imports
+  dynamic=$(LC_ALL=C readelf -dW "$so") || return 1
+  imports=$(LC_ALL=C nm -D --undefined-only "$so") || return 1
+  if [[ $dynamic == *'(NEEDED)'* || -n $imports ]]; then
+    echo "External runtime dependencies in $so" >&2
+    return 1
+  fi
 }
 
 build_deb() {
@@ -61,6 +56,7 @@ build_deb() {
   mkdir -p "$stage/System/Filesystems" "$stage/System/Resources/Documentation" "$stage/DEBIAN"
   local so="$stage/System/Filesystems/$module"
   bash standalone/build.sh --profile "$profile" --output "$so"
+  require_standalone_driver "$so" || return 1
   c++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror standalone/manual.cpp -o "$work/ext2-manual"
   local pdf="$stage/System/Resources/Documentation/$repository.pdf"
   "$work/ext2-manual" docs/EXT2.pdfstreams "$pdf" "$version"
@@ -77,7 +73,6 @@ build_deb() {
     printf 'Package: %s\nVersion: %s\nArchitecture: amd64\n' "$package" "$deb_version"
     printf 'Section: admin\nPriority: optional\n'
     printf 'Maintainer: Infiltrator Projects <noreply@infiltrator-projects.invalid>\n'
-    printf 'Depends: %s\n' "$(runtime_deps "$so")"
     printf 'X-Infiltrator-Source-Revision: %s\n' "$source_hash"
     printf 'X-Infiltrator-Native-Profile: %s\n' "$profile"
     printf 'X-Infiltrator-LTO: %s\n' "$lto"
@@ -92,6 +87,9 @@ build_deb() {
   } >> "$stage/DEBIAN/control"
   mkdir -p "$(dirname "$destination")"
   dpkg-deb --root-owner-group --build "$stage" "$destination"
+  local declared
+  declared=$(dpkg-deb -f "$destination" Depends) || return 1
+  [[ -z $declared ]] || { echo "Unexpected runtime dependencies: $declared" >&2; return 1; }
   bash standalone/check-package.sh "$destination" --profile "$profile"
 }
 make_run() {

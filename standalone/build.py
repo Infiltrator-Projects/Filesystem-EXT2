@@ -79,16 +79,12 @@ def source_root():
     return source
 
 def dependencies(module):
-    symbols = subprocess.check_output(["readelf", "-d", str(module)], text=True)
-    libs = set(re.findall(r"Shared library: \[([^\]]+)\]", symbols))
-    mapping = {"libc.so.6": None, "libpthread.so.0": None, "libm.so.6": None,
-               "ld-linux-x86-64.so.2": None, "libcrypto.so.3": "libssl3t64 | libssl3",
-               "libsqlite3.so.0": "libsqlite3-0", "libstdc++.so.6": "libstdc++6",
-               "libgcc_s.so.1": "libgcc-s1"}
-    if libs - set(mapping):
-        raise RuntimeError("Unexpected external filesystem runtime dependencies: " +
-                           repr(sorted(libs - set(mapping))))
-    return ", ".join(["libc6"] + sorted({mapping[k] for k in libs if mapping[k]}))
+    """Reject external imports in either build profile before packaging."""
+    dynamic = subprocess.check_output(["readelf", "-dW", str(module)], text=True)
+    imports = subprocess.check_output(["nm", "-D", "--undefined-only", str(module)], text=True)
+    if "(NEEDED)" in dynamic or imports.strip():
+        raise RuntimeError(f"External runtime dependencies in {module}")
+    return ""
 
 def inspect(module):
     if module.name != NAME or not module.is_file() or module.is_symlink():
