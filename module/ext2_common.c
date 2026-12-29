@@ -3,7 +3,7 @@
  * No legacy provider descriptor, alternate parser or POSIX device handles.
  */
 #include <infiltratr/filesystem_module_v2.h>
-#include <infiltratr/filesystem_partition_provider_v2.h>
+#include "filesystem_partition_provider_v2.h"
 #include "../native/filesystems/ext2/module/ext2_module.h"
 #include <stdint.h>
 #include <string.h>
