@@ -3,6 +3,7 @@
  * No legacy provider descriptor, alternate parser or POSIX device handles.
  */
 #include <infiltratr/filesystem_module_v2.h>
+#include <infiltratr/filesystem_partition_provider_v2.h>
 #include "../native/filesystems/ext2/module/ext2_module.h"
 #include <stdint.h>
 #include <string.h>
@@ -4218,9 +4219,10 @@ static const IfsFsGroupHeaderV2 *query_group(uint32_t group,
     if (group == IFS_FS_GROUP_METADATA) return &metadata_group.header;
     return NULL;
 }
-static const IfsFsModuleApiV2 common_v2 = {
+static const IfsPartitionModuleV2 common_v2 = {
+    {
     .abi_version = IFS_FS_COMMON_ABI_V2,
-    .structure_bytes = sizeof(IfsFsModuleApiV2),
+    .structure_bytes = sizeof(IfsPartitionModuleV2),
     .format_id = "ext2",
 #if defined(IFS_EXT2_FIRMWARE_BUILD)
     .runtime_profiles = IFS_FS_PROFILE_FREESTANDING | IFS_FS_PROFILE_FIRMWARE,
@@ -4237,10 +4239,12 @@ static const IfsFsModuleApiV2 common_v2 = {
 #endif
                   IFS_FS_GROUP_BIT(IFS_FS_GROUP_METADATA),
     .query_group = query_group
+},
+    IFS_PARTITION_PROVIDER_V2
 };
 
 __attribute__((visibility("default")))
 const IfsFsModuleApiV2 *infiltrator_filesystem_api_v2(void)
 {
-    return &common_v2;
+    return &common_v2.base;
 }
