@@ -74,7 +74,7 @@ inline void handles() {
     U n=0;OK(mod->fd->pwrite(d.v,a,0,"old",3,&n));NEED(n==3);
     OK(mod->fd->close(d.v,a));char out[3];
     OK(mod->fd->pread(d.v,b,0,out,3,&n));NEED(n==3 && string(out,3)=="old");
-    OK(mod->fd->close(d.v,b));NEED(d.im.half(SB+58)==1);
+    OK(mod->fd->close(d.v,b));NEED(!d.im.bit(4096,10));
     NEED(mod->fd->pread(d.v,b,0,out,3,&n)!=0);
     d.remount();d.expect("/hello",0,"new");d.scrub();d.close();
 }

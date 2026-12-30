@@ -36,6 +36,7 @@ jobs:
           cmake --build build --parallel 2
           ctest --test-dir build -R '^ext2-(interchange|layout|objects|integration|recovery)$' --no-tests=error --output-on-failure -V
           command -v e2fsck
+          bash tests/linux/early.sh build/ext2-spec build/EXT2.so
           ctest --test-dir build -N | grep 'ext2-interchange'
   package:
     runs-on: ubuntu-24.04

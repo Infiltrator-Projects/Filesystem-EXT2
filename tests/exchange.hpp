@@ -10,6 +10,19 @@ inline int exchange(int argc,char **argv){
     auto publish=[](Image &a,const string &path){
         NEED(!std::filesystem::exists(path));a.counts();a.save(path);
     };
+    if(op=="early"){
+        NEED(argc==6);Disk d{Image(in)};auto &a=d.im;a.counts();
+        NEED(a.at(SB+52)==0 && a.at(SB+76)==0 && a.find("hello")==11);
+        d.readonly();d.open();d.expect("/hello",0,"ext2!\n");d.close();
+        d.writable();d.open();d.write("/hello",5,"?");d.create("/march");
+        d.remount();d.expect("/hello",0,"ext2!?");d.scrub();d.close();
+        NEED(!a.at(SB+76) && a.at(a.entry(2,"march")+6,2)==5);
+        publish(a,argv[5]);
+        // The older magic used 16-byte descriptors. Do not silently convert.
+        a.h(SB+56,0xef51);a.h(a.gd()+16,0);auto old=a.b;
+        d.readonly();NEED(d.attempt()!=0);d.writable();NEED(d.attempt()!=0);
+        NEED(old==a.b && !d.badIO);return 0;
+    }
     if(op=="hand"){
         NEED(argc==7);Image v=specimen(std::stoul(argv[5]),std::stoul(argv[6]));
         publish(v,in);return 0;

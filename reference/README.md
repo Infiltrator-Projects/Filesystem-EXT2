@@ -1,9 +1,10 @@
 # Offline primary sources
 
-This is an archive for reading alongside the [EXT2 implementation handbook](../docs/EXT2-TECHNICAL-REFERENCE.md). None of these files is compiled, linked, installed into the system, or consulted by the provider. They are independent works with their own notices and licences. Keep those notices with any copies.
+This is an archive for reading alongside the [EXT2 implementation handbook](../docs/EXT2-TECHNICAL-REFERENCE.md). The production build never reads, compiles, links or installs this archive. The optional early-layout test uses the original i386 header to emit a disposable image. They are independent works with their own notices and licences. Keep those notices with any copies.
 
 | Source | Exact upstream commit | What is included |
 | --- | --- | --- |
+| [Linux 0.99.7](https://github.com/tbodt/linux-history/tree/f65d0bc9c2463a61d13856e722de507b659c7c14) | `f65d0bc9c2463a61d13856e722de507b659c7c14` | Release-history mirror of [EXT2 0.2c](linux-0.99.7/fs/ext2) dated 6 March 1993, three original [headers](linux-0.99.7/include/linux) and [COPYING](linux-0.99.7/COPYING). GPL version 2. |
 | [Linux v2.6.32](https://github.com/torvalds/linux/tree/22763c5cf3690a681551162c15d34d935308c8d7) | `22763c5cf3690a681551162c15d34d935308c8d7` | Complete [fs/ext2](linux-2.6.32/fs/ext2) directory, original [documentation](linux-2.6.32/Documentation/filesystems/ext2.txt), selected headers and [COPYING](linux-2.6.32/COPYING). Linux is distributed here under GPL version 2. |
 | [e2fsprogs v1.41.12](https://github.com/tytso/e2fsprogs/tree/b846122a1210a4f55cf55625afd8e0059341d9c4) | `b846122a1210a4f55cf55625afd8e0059341d9c4` | Selected formatter, layout, attribute, hash, checker, index rebuild, resize and manual sources. Its [COPYING](e2fsprogs-1.41.12/COPYING) includes GPL v2 and GNU Library GPL v2 for lib/ext2fs. Individual file notices remain in force. |
 

@@ -2,7 +2,7 @@
 OUT ?= build
 DRIVER := $(OUT)/EXT2.so
 SUITE := $(OUT)/ext2-spec
-.PHONY: all test check linux exchange wide-defaults reference install clean
+.PHONY: all test check linux exchange wide-defaults early reference install clean
 all: $(DRIVER)
 $(OUT):
 	mkdir -p "$@"
@@ -14,6 +14,8 @@ test: $(DRIVER) $(SUITE)
 	"$(SUITE)" "$(DRIVER)"
 check: $(DRIVER) $(SUITE)
 	@set -e; for group in layout objects recovery integration; do "$(SUITE)" "$(DRIVER)" "$$group"; done
+early: $(DRIVER) $(SUITE)
+	bash tests/linux/early.sh "$(SUITE)" "$(DRIVER)"
 linux: $(DRIVER) $(SUITE)
 	bash tests/linux/qemu.sh "$(SUITE)" "$(DRIVER)"
 exchange: $(DRIVER) $(SUITE)
