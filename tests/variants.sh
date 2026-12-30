@@ -40,6 +40,12 @@ for block in 1024 2048 4096; do
         rm native.img
     done
 done
+for block in 8192 16384 32768 65536; do
+    "$testbin" wide wide.img "$block"
+    e2fsck -fn wide.img
+    debugfs -R 'stat /large' wide.img 2>/dev/null | grep -q "Size: $((12*block+2)) "
+    rm wide.img
+done
 # Cross the 32-group descriptor boundary in both directions. Check the
 # resulting media before returning it to the provider for another resize.
 for layout in classic reserve meta; do

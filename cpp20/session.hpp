@@ -239,11 +239,13 @@ inline int openObject(void *id,const char *path,U32 flags,void **out,bool dir) {
         Mutation tx(v);
         Inode n;
         bool created=false;
+        MissingLeaf missing;
         int rc=resolve(tx,path,n,!(flags&IFS_FS_OPEN_EXCLUSIVE),nullptr,false,
-                       flags&IFS_FS_OPEN_NOFOLLOW);
-        if (rc==absent && (flags&IFS_FS_OPEN_CREATE)) {
-            EXT_TRY(addName(tx,path,file));
-            EXT_TRY(resolve(tx,path,n));
+                       flags&IFS_FS_OPEN_NOFOLLOW,&missing);
+        if (rc==absent && missing.len && (flags&IFS_FS_OPEN_CREATE)) {
+            Name name{missing.bytes,missing.len};
+            EXT_TRY(addAt(tx,missing.parent,name,file));
+            EXT_TRY(Directory(tx,missing.parent).lookup(name,n));
             created=true;
         } else if (rc) return rc;
         else if (flags&IFS_FS_OPEN_EXCLUSIVE) return exists;

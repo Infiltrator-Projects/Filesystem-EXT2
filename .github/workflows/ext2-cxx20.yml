@@ -96,9 +96,15 @@ jobs:
           persist-credentials: false
       - name: Build the portable module before installing test tools
         run: make
-      - name: Exercise a disposable EFI handoff and damaged image refusal
+      - uses: actions/checkout@v4
+        with:
+          repository: Infiltrator-Projects/BOOT
+          ref: 81c8f77bf41bf36a36dcf314245d27d1740d4639
+          path: .boot
+          persist-credentials: false
+      - name: Authenticate the module and boot Linux from EXT2 on 512 and 4096 byte sectors
         run: |
           opts=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o Acquire::Retries=3)
           sudo apt-get "${opts[@]}" update -qq
-          sudo apt-get "${opts[@]}" install -y --no-install-recommends qemu-system-x86 ovmf busybox-static cpio e2fsprogs dosfstools mtools gdisk
+          sudo apt-get "${opts[@]}" install -y --no-install-recommends qemu-system-x86 gnu-efi efitools sbsigntool openssl busybox-static cpio e2fsprogs dosfstools mtools gdisk
           bash tests/efi-exchange.sh build/EXT2.so

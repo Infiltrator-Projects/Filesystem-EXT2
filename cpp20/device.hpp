@@ -192,6 +192,10 @@ struct Volume final : Device, Geometry {
         return !policy.uid || policy.uid==u16(super+80) ||
                (u16(super+82) && policy.gid==u16(super+82));
     }
+    // A hash only selects a candidate. Validate its current inode and
+    // compare complete attribute records before sharing anything.
+    struct AttributeHint { U32 inode,block,generation; };
+    AttributeHint hints[32]{};
     Handle *handles{};
     Plan *plan{};
     U32 hint{}, epoch{}, unlinked{};

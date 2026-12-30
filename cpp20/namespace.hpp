@@ -2,13 +2,11 @@
 #pragma once
 #include "attributes.hpp"
 namespace ext2 {
-inline int addName(Mutation &tx,const char *path,U32 type,
-                   const char *target=nullptr,Inode *alias=nullptr) {
+inline int addAt(Mutation &tx,Inode &parent,Name name,U32 type,
+                 const char *target=nullptr,Inode *alias=nullptr) {
     if (!type || type>socket || (type==link && !target && !alias)) return invalid;
     Volume &v=tx.v;
-    Inode parent,child;
-    Name name;
-    EXT_TRY(resolve(tx,path,parent,false,&name,true));
+    Inode child;
     Directory dir(tx,parent);
     Record entry;
     int rc=dir.find(name,entry);
@@ -58,6 +56,15 @@ inline int addName(Mutation &tx,const char *path,U32 type,
     return dir.insert(name,child);
 }
 
+inline int addName(Mutation &tx,const char *path,U32 type,
+                   const char *target=nullptr,Inode *alias=nullptr) {
+    Inode parent;
+    Name name;
+    EXT_TRY(resolve(tx,path,parent,false,&name,true));
+    if (trailingSlash(path) && type!=directory) return invalid;
+    return addAt(tx,parent,name,type,target,alias);
+}
+
 inline int reclaim(Mutation &tx,Inode &victim) {
     if (victim.type<=link && !victim.fastLink(tx.v))
         EXT_TRY(BlockMapper(tx,victim).resize(0));
@@ -102,6 +109,7 @@ inline int unlinkName(Mutation &tx,const char *path) {
     EXT_TRY(resolve(tx,path,parent,false,&leaf,true));
     Directory dir(tx,parent);
     EXT_TRY(dir.lookup(leaf,child));
+    if (trailingSlash(path) && child.type!=directory) return invalid;
     EXT_TRY(dir.erase(leaf,child.number));
     return detach(tx,parent,child);
 }
@@ -113,6 +121,7 @@ inline int renameName(Mutation &tx,const char *from,const char *to) {
     EXT_TRY(resolve(tx,to,newParent,false,&newName,true));
     Directory source(tx,oldParent),dest(tx,newParent);
     EXT_TRY(source.lookup(oldName,src));
+    if ((trailingSlash(from) || trailingSlash(to)) && src.type!=directory) return invalid;
     if (src.number<tx.v.firstInode || (src.flags()&protectedFlags)) return denied;
     bool moving=src.type==directory && oldParent.number!=newParent.number;
     if (moving) {

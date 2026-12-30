@@ -228,62 +228,78 @@ inline int readLink(Mutation &tx,Inode &n,char *out,U32 cap,U32 *bytes) {
     return ok;
 }
 
-// Iterative traversal keeps the firmware stack bounded. Relative symlinks
-// start at their containing directory. An absolute target resets to inode 2.
+// Supply this only to open(CREATE). A dangling final symlink creates its
+// target in the resolved directory, even when the target was relative.
+struct MissingLeaf {
+    Inode parent{};
+    char bytes[255]{};
+    U32 len{};
+};
+
+inline bool trailingSlash(const char *s) {
+    size_t len=strlen(s);
+    return len && s[len-1]=='/';
+}
+inline Name basename(const char *path) {
+    const char *end=path+strlen(path);
+    while (end>path+1 && end[-1]=='/') --end;
+    const char *first=end;
+    while (first>path && first[-1]!='/') --first;
+    return first==end ? Name{"/",1} : Name{first,U32(end-first)};
+}
+
+// Use alternate buffers for expanded targets so the firmware stack stays
+// bounded. Never return a name that points inside one of these buffers.
 inline int resolve(Mutation &tx,const char *path,Inode &result,bool follow=false,
-                   Name *leaf=nullptr,bool parent=false,bool noLinks=false) {
+                   Name *leaf=nullptr,bool parent=false,bool noLinks=false,
+                   MissingLeaf *missing=nullptr) {
     if (!path || path[0]!='/' || strnlen(path,4096)>=4096) return invalid;
     Inode current;
     EXT_TRY(current.load(tx,2));
     if (current.type!=directory) return corrupt;
-    if (!path[1]) {
-        if (parent) return invalid;
-        if (leaf) *leaf={"/",1};
-        result=current;
-        return ok;
-    }
+    if (leaf) *leaf=basename(path);
     Buffer<> work(tx.v,8192);
     if (!work) return oom;
-    const char *p=path+1;
+    const char *p=path;
     unsigned hops=0;
     while (*p) {
+        if (current.type!=directory) return absent;
+        while (*p=='/') ++p;
+        if (!*p) break;
         const char *start=p;
         while (*p && *p!='/') ++p;
         Name name{start,U32(p-start)};
-        if (!name.len || name.len>255 || (*p && !p[1])) return invalid;
-        bool last=!*p;
-        if (current.type!=directory) return absent;
-        if (parent && last) {
+        if (name.len>255) return invalid;
+        const char *next=p;
+        while (*next=='/') ++next;
+        if (parent && !*next) {
             if (name.dot()) return invalid;
-            *leaf={strrchr(path,'/')+1,name.len};
             result=current;
             return ok;
         }
-        if (name.is(".") || (current.number==2 && name.is(".."))) {
-            if (!last) ++p;
-            continue;
-        }
+        if (name.is(".") || (current.number==2 && name.is(".."))) continue;
         Inode child;
-        EXT_TRY(Directory(tx,current).lookup(name,child));
+        int rc=Directory(tx,current).lookup(name,child);
+        if (rc==absent && missing && !*p) {
+            missing->parent=current;
+            missing->len=name.len;
+            memcpy(missing->bytes,name.p,name.len);
+        }
+        if (rc) return rc;
         if (child.type==link && noLinks) return denied;
-        if (child.type==link && (!last || follow)) {
-            if (++hops>40 || child.size()+strlen(p)>=4096) return invalid;
+        if (child.type==link && (*p || follow)) {
+            if (++hops>40 || !child.size() || child.size()+strlen(p)>=4096) return invalid;
             char *target=reinterpret_cast<char *>(work.get())+4096*(hops&1);
             U32 bytes;
             EXT_TRY(readLink(tx,child,target,4095,&bytes));
             memcpy(target+bytes,p,strlen(p)+1);
             p=target;
-            if (*p=='/') { EXT_TRY(current.load(tx,2)); ++p; }
+            if (*p=='/') EXT_TRY(current.load(tx,2));
             continue;
         }
         current=child;
-        if (!last) ++p;
     }
     if (parent) return invalid;
-    if (leaf) {
-        const char *name=strrchr(path,'/')+1;
-        *leaf={name,U32(strlen(name))};
-    }
     result=current;
     return ok;
 }

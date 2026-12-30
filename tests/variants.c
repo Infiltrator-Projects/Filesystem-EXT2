@@ -437,6 +437,25 @@ static void reshape(const char *path,const char *layout,const char *operation) {
     finish();
     printf("LAYOUT_RESIZE_RECOVERY_PASS %s %s %s\n",path,layout,operation);
 }
+static void wide(const char *path,unsigned block) {
+    ready(path,4096,1);
+    IfsExt2LayoutOptions opts={.format={1,block,256,1024,1,1,1,1},.blocks_per_group=8192};
+    host.options_format_id="ext2";
+    host.options_data=&opts;
+    host.options_bytes=sizeof(opts);
+    OK(vol->format(&host,2,"WIDE",0));
+    OK(core->mount(&host,&v,&info));
+    REQUIRE(info.block_bytes==block);
+    OK(core->create(v,"/large",IFS_FS_ENTRY_FILE));
+    OK(core->write(v,"/large",12ull*block-3,"split",5));
+    OK(core->create(v,"/folder",IFS_FS_ENTRY_DIRECTORY));
+    OK(meta->symlink(v,"/folder/ref","../large"));
+    OK(meta->set_xattr(v,"/large","user.native","b",1,1));
+    reopen();
+    read_back("/folder/ref",12ull*block-3,"split",5);
+    finish();
+    printf("WIDE_BLOCK_PASS %u\n",block);
+}
 int main(int argc,char **argv) {
     const IfsFsModuleApiV2 *api=infiltrator_filesystem_api_v2();
     core=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_CORE);
@@ -444,7 +463,8 @@ int main(int argc,char **argv) {
     meta=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_METADATA);
     handles=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_HANDLES);
     maps=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_DEFRAG);
-    if(argc==5 && !strcmp(argv[1],"reshape")) reshape(argv[2],argv[3],argv[4]);
+    if(argc==4 && !strcmp(argv[1],"wide")) wide(argv[2],atoi(argv[3]));
+    else if(argc==5 && !strcmp(argv[1],"reshape")) reshape(argv[2],argv[3],argv[4]);
     else if(argc==3 && !strcmp(argv[1],"groups")) many_groups(argv[2]);
     else if(argc==3) external(argv[2],!strcmp(argv[1],"inline") ? 2 : !strcmp(argv[1],"guest"));
     else if(argc==6) variant(argv[1],atoi(argv[2]),atoi(argv[3]),atoi(argv[4]),atoi(argv[5]));

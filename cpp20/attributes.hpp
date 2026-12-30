@@ -91,6 +91,56 @@ class Attributes {
         }
         return h;
     }
+    // Sharing is optional on a cache miss. A hint can outlive a rollback,
+    // unlink or resize, so it cannot by itself establish ownership.
+    int candidate(const Byte *image,U32 digest,U32 &block) {
+        block=0;
+        if (!digest) return ok;
+        auto hint=v.hints[digest%32];
+        if (!hint.inode || hint.inode==node.number || hint.inode>v.inodes ||
+            hint.block>=v.blocks || hint.block==node.ea()) return ok;
+        Group g;
+        EXT_TRY(g.load(tx,(hint.inode-1)/v.ipg));
+        Page *bitmap;
+        EXT_TRY(tx.page(g.imap,bitmap));
+        if (!bit(bitmap->bytes(),(hint.inode-1)%v.ipg)) return ok;
+        Inode other;
+        EXT_TRY(other.load(tx,hint.inode,true));
+        if (u32(other.raw+100)!=hint.generation || other.ea()!=hint.block) return ok;
+        EXT_TRY(Allocator(tx).check(hint.block));
+        Page *p;
+        EXT_TRY(tx.page(hint.block,p));
+        U32 count=u32(p->bytes()+4);
+        if (u32(p->bytes())!=magic || !count || count>=1024 ||
+            memcmp(image+8,p->bytes()+8,v.bs-8)) return ok;
+        put32(p->bytes()+4,count+1);
+        p->kind=Kind::pointer;
+        block=hint.block;
+        return ok;
+    }
+    int save(Byte *image) {
+        U32 digest=u32(image+12),block;
+        EXT_TRY(candidate(image,digest,block));
+        if (!block && node.ea() && page && u32(page->bytes()+4)==1) {
+            // An unshared block can be updated even on a full filesystem.
+            memcpy(page->bytes(),image,v.bs);
+            page->kind=Kind::payload;
+        } else {
+            if (!block) {
+                EXT_TRY(Allocator(tx).reserve(false,(node.number-1)/v.ipg,block));
+                Page *fresh;
+                EXT_TRY(tx.page(block,fresh));
+                memcpy(fresh->bytes(),image,v.bs);
+                fresh->kind=Kind::payload;
+            }
+            EXT_TRY(drop());
+            put32(node.raw+104,block);
+            EXT_TRY(node.account(v,true));
+        }
+        if (digest) v.hints[digest%32]={node.number,node.ea(),u32(node.raw+100)};
+        put32(tx.sb+92,u32(tx.sb+92)|extAttr);
+        return ok;
+    }
     // Some tools place small values after i_extra_isize. Offsets in that
     // area are relative to the first entry. External offsets start at the
     // block header. The kernel-compatible writer uses external storage.
@@ -280,16 +330,7 @@ public:
         if (at>32) {
             put32(image.get(),magic); put32(image.get()+4,1);
             put32(image.get()+8,1); put32(image.get()+12,share ? combined : 0);
-            U32 n;
-            EXT_TRY(Allocator(tx).reserve(false,(node.number-1)/v.ipg,n));
-            Page *fresh;
-            EXT_TRY(tx.page(n,fresh));
-            EXT_TRY(drop());
-            memcpy(fresh->bytes(),image.get(),v.bs);
-            fresh->kind=Kind::payload;
-            put32(node.raw+104,n);
-            EXT_TRY(node.account(v,true));
-            put32(tx.sb+92,u32(tx.sb+92)|extAttr);
+            EXT_TRY(save(image.get()));
         } else EXT_TRY(drop());
         if (inlineStart) memset(node.raw+inlineStart,0,v.inodeBytes-inlineStart);
         node.touch(v,false);
