@@ -3,8 +3,8 @@
 #include "namespace.hpp"
 namespace ext2 {
 // Ownership is reconstructed from references, independently of free counts.
-// Repair never guesses the identity of an orphan, an ambiguous pointer, a
-// duplicate owner or a missing directory entry.
+// An explicit repair can reconnect intact unreferenced files by inode number.
+// Never guess at conflicting owners, missing data or damaged directory trees.
 class Audit {
     struct Ref { U32 parent,seen,links; };
     struct Shared { U32 block,used,total; };
@@ -15,7 +15,8 @@ class Audit {
     Buffer<U32> queue,dirs;
     Buffer<Shared> attrs;
     U32 queued{},unique{};
-    bool repairing,scrub;
+    bool repairing,scrub,reconnect;
+    U32 rescued{},processed{};
     Buffer<> data;
     int claim(U32 n) {
         if (n<v.first || n>=v.blocks || bit(owned.get(),n)) return corrupt;
@@ -50,7 +51,7 @@ class Audit {
                 EXT_TRY(claim(n.ea()));
                 attrs[unique++]={n.ea(),0,expected};
             }
-            if (++attrs[i].used>expected) return corrupt;
+            if (++attrs[i].used>1024 || (!repairing && attrs[i].used>expected)) return corrupt;
             ++count;
         }
         if (n.type<character && !n.fastLink(v)) {
@@ -67,7 +68,15 @@ class Audit {
             U32 first=(n.type==character || n.type==device) ? 2 : 0;
             for (U32 i=first;i<15;++i) if (u32(n.raw+40+i*4)) return corrupt;
         }
-        return U64(count)*(v.bs/512)==n.sectors() ? ok : corrupt;
+        U64 sectors=U64(count)*(v.bs/512);
+        if (sectors!=n.sectors()) {
+            if (!repairing || bad || n.type==link || sectors>UINT32_MAX) return corrupt;
+            Inode corrected;
+            EXT_TRY(corrected.load(tx,n.number));
+            put32(corrected.raw+28,sectors);
+            corrected.dirty();
+        }
+        return ok;
     }
     int reserved() {
         Inode bad;
@@ -111,6 +120,7 @@ class Audit {
     }
     int visit(U32 number) {
         Mutation scan(v);
+        scan.rebuilding=repairing;
         Inode dir;
         EXT_TRY(dir.load(scan,number));
         if (dir.type!=directory) return corrupt;
@@ -132,12 +142,19 @@ class Audit {
             int rc=d.next(cursor,r);
             if (rc==done) break;
             if (rc) return rc;
-            if (r.name.is(".")) {
-                if (r.ino!=number || ++self!=1) return corrupt;
-                continue;
-            }
-            if (r.name.is("..")) {
-                if (r.ino!=refs[number].parent || ++up!=1) return corrupt;
+            if (r.name.dot()) {
+                bool dot=r.name.is(".");
+                if (++(dot ? self : up)!=1) return corrupt;
+                U32 target=dot ? number : refs[number].parent;
+                if (target!=r.ino || (r.type && r.type!=types[directory])) {
+                    if (!repairing) return corrupt;
+                    Page *p;
+                    EXT_TRY(tx.page(r.page->block,p));
+                    Byte *entry=p->bytes()+(r.raw-r.page->bytes());
+                    put32(entry,target);
+                    if (v.incompat&fileType) entry[7]=types[directory];
+                    p->kind=Kind::directory;
+                }
                 continue;
             }
             if (r.ino<v.firstInode || used+1>=slots) return corrupt;
@@ -153,7 +170,13 @@ class Audit {
             Ref &ref=refs[r.ino];
             Inode child;
             EXT_TRY(child.load(scan,r.ino));
-            if (r.type && r.type!=types[child.type]) return corrupt;
+            if (r.type && r.type!=types[child.type]) {
+                if (!repairing) return corrupt;
+                Page *p;
+                EXT_TRY(tx.page(r.page->block,p));
+                p->bytes()[r.raw-r.page->bytes()+7]=types[child.type];
+                p->kind=Kind::directory;
+            }
             if (child.type==directory) {
                 if (ref.parent || queued>=v.inodes) return corrupt;
                 ref.parent=number;
@@ -164,10 +187,100 @@ class Audit {
                     EXT_TRY(inspect(child));
                     ref.links=child.links();
                 }
-                if (++ref.seen>ref.links) return corrupt;
+                if (++ref.seen>maxLinks || (!repairing && ref.seen>ref.links)) return corrupt;
             }
         }
-        return self==1 && up==1 && dir.links()==children+2 ? ok : corrupt;
+        refs[number].seen=children+2;
+        refs[number].links=dir.links();
+        return self==1 && up==1 && children+2<=maxLinks ? ok : corrupt;
+    }
+    int descend() {
+        while (processed<queued) {
+            if (v.cancelled()) return busy;
+            EXT_TRY(visit(queue[processed++]));
+        }
+        return ok;
+    }
+    // Detach a whole subtree only at its highest missing namespace edge.
+    // A second parent or a cycle is ambiguous, so refuse the entire repair.
+    int detached() {
+        if (!reconnect) return ok;
+        for (U32 g=0;g<v.groups;++g) {
+            Group group;
+            EXT_TRY(group.load(tx,g));
+            Page *im;
+            EXT_TRY(tx.page(group.imap,im));
+            for (U32 i=0;i<v.ipg;++i) {
+                U32 number=g*v.ipg+i+1;
+                Ref &ref=refs[number];
+                if (!bit(im->bytes(),i) || number<v.firstInode || ref.parent || ref.seen) continue;
+                Inode n;
+                EXT_TRY(n.load(tx,number));
+                if (n.type!=directory) continue;
+                Directory dir(tx,n);
+                Record parent;
+                EXT_TRY(dir.find({"..",2},parent));
+                if (!refs[parent.ino].parent && parent.ino!=number) continue;
+                if (n.flags() & protectedFlags || queued>=v.inodes) return corrupt;
+                ref.parent=2;
+                queue[queued++]=number;
+                EXT_TRY(descend());
+                // The front of the BFS queue is no longer in use.
+                queue[rescued++]=number;
+            }
+        }
+        // All reachable directories have now been scanned, including the
+        // contents of rescued subtrees. Track only the remaining loose files.
+        for (U32 g=0;g<v.groups;++g) {
+            Group group;
+            EXT_TRY(group.load(tx,g));
+            Page *im;
+            EXT_TRY(tx.page(group.imap,im));
+            for (U32 i=0;i<v.ipg;++i) {
+                U32 number=g*v.ipg+i+1;
+                Ref &ref=refs[number];
+                if (!bit(im->bytes(),i) || number<v.firstInode || ref.parent || ref.seen) continue;
+                Inode n;
+                EXT_TRY(n.load(tx,number));
+                if (n.type==directory || (n.flags() & protectedFlags)) return corrupt;
+                EXT_TRY(inspect(n));
+                ref.seen=1;
+                ref.links=n.links();
+                queue[rescued++]=number;
+            }
+        }
+        return ok;
+    }
+    int linkRecovered() {
+        if (!rescued) return ok;
+        Inode parent;
+        int rc=resolve(tx,"/lost+found",parent);
+        if (rc==absent) {
+            EXT_TRY(addName(tx,"/lost+found",directory));
+            EXT_TRY(resolve(tx,"/lost+found",parent));
+            EXT_TRY(Attributes(tx,parent).changeMode(0700));
+        } else if (rc) return rc;
+        if (parent.type!=directory) return corrupt;
+        Directory dir(tx,parent);
+        for (U32 i=0;i<rescued;++i) {
+            U32 number=queue[i];
+            char text[11];
+            U32 index=sizeof(text),value=number;
+            do { text[--index]=char('0'+value%10); value/=10; } while (value);
+            text[--index]='#';
+            Name leaf{text+index,U32(sizeof(text)-index)};
+            Inode child;
+            EXT_TRY(child.load(tx,number));
+            Record existing;
+            rc=dir.find(leaf,existing);
+            if (rc!=absent) return rc ? rc : exists;
+            EXT_TRY(dir.insert(leaf,child));
+            if (child.type==directory) {
+                EXT_TRY(Directory(tx,child).replace({"..",2},2,parent));
+                EXT_TRY(parent.changeLinks(1));
+            }
+        }
+        return ok;
     }
     int summary(U32 g,U64 &freeBlocks,U64 &freeInodes) {
         Group group;
@@ -191,8 +304,8 @@ class Audit {
             bool used=group.metadata(v,n) || bit(owned.get(),n);
             bool allocated=bit(bm->bytes(),i);
             if (used!=allocated) {
-                if (!repairing || used) return corrupt;
-                assignBit(bm->bytes(),i,false);
+                if (!repairing) return corrupt;
+                assignBit(bm->bytes(),i,used);
                 bm->kind=Kind::bitmap;
             }
             if (!used) ++free;
@@ -201,7 +314,18 @@ class Audit {
             U32 n=g*v.ipg+i+1;
             const Ref &ref=refs[n];
             bool used=n<v.firstInode || ref.parent || ref.seen;
-            if (ref.seen!=ref.links || bit(im->bytes(),i)!=used) return corrupt;
+            if (ref.seen!=ref.links) {
+                if (!repairing || !ref.seen || ref.seen>maxLinks) return corrupt;
+                Inode child;
+                EXT_TRY(child.load(tx,n));
+                put16(child.raw+26,ref.seen);
+                child.dirty();
+            }
+            if (bit(im->bytes(),i)!=used) {
+                if (!repairing || !used) return corrupt;
+                assignBit(im->bytes(),i);
+                im->kind=Kind::bitmap;
+            }
             if (!used) ++unused;
         }
         if (free!=u16(group.d+12) || unused!=u16(group.d+14) ||
@@ -214,19 +338,18 @@ class Audit {
         return ok;
     }
 public:
-    Audit(Volume &vol,bool repair,bool deep):v(vol),tx(v),owned(v,ceilDiv(v.blocks,8)),
+    Audit(Volume &vol,bool repair,bool deep,bool rescue=false):v(vol),tx(v),owned(v,ceilDiv(v.blocks,8)),
         refs(v,U64(v.inodes)+1),queue(v,v.inodes),dirs(v,v.groups),attrs(v,v.inodes),
-        repairing(repair),scrub(deep),data(v,deep ? v.bs : 1) {}
+        repairing(repair),scrub(deep),reconnect(repair && rescue),data(v,deep ? v.bs : 1) {
+        tx.rebuilding=repair;
+    }
     int run() {
         if (!owned || !refs || !queue || !dirs || !attrs || !data) return oom;
         if (v.tiny()) return unsupported;
         EXT_TRY(reserved());
         refs[2].parent=2;
         queue[queued++]=2;
-        for (U32 i=0;i<queued;++i) {
-            if (v.cancelled()) return busy;
-            EXT_TRY(visit(queue[i]));
-        }
+        EXT_TRY(descend());
         U32 held=0;
         for (Handle *h=v.handles;h;h=h->next) if (h->unlinked) {
             Ref &ref=refs[h->number];
@@ -240,11 +363,20 @@ public:
             ++held;
         }
         if (held!=v.unlinked) return corrupt;
-        for (U32 i=0;i<unique;++i) if (attrs[i].used!=attrs[i].total) return corrupt;
+        EXT_TRY(detached());
+        for (U32 i=0;i<unique;++i) if (attrs[i].used!=attrs[i].total) {
+            if (!repairing) return corrupt;
+            Page *p;
+            EXT_TRY(tx.page(attrs[i].block,p));
+            put32(p->bytes()+4,attrs[i].used);
+            p->kind=Kind::inode;
+        }
         U64 blocks=0,inodes=0;
         for (U32 g=0;g<v.groups;++g) EXT_TRY(summary(g,blocks,inodes));
         if (repairing) {
             put32(tx.sb+12,blocks); put32(tx.sb+16,inodes);
+            tx.rebuilding=false;
+            EXT_TRY(linkRecovered());
             EXT_TRY(tx.commit());
         } else if (blocks!=u32(tx.sb+12) || inodes!=u32(tx.sb+16)) return corrupt;
         v.checked=true;

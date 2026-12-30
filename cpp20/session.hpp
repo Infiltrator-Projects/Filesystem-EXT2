@@ -72,6 +72,7 @@ inline int probe(const Host *h,U32 *variant) {
     return ok;
 }
 inline int initialise(Volume &v,IfsFsVolumeInfoV2 *info) {
+    EXT_TRY(v.mountPolicy());
     EXT_TRY(v.load());
     const U32 state=u16(v.super+58);
     if (state!=1) {
@@ -79,7 +80,7 @@ inline int initialise(Volume &v,IfsFsVolumeInfoV2 *info) {
         // Linux clears VALID_FS during a writable mount. Interrupted writes
         // may also leave ERROR_FS set. Only publish after a full ownership walk.
         if ((state&~3u) || u32(v.super+232)) return corrupt;
-        EXT_TRY(Audit(v,true,false).run());
+        EXT_TRY(Audit(v,true,false,v.policy.flags&IFS_EXT2_RECONNECT).run());
         v.recovered=true;
     }
     Mutation tx(v);
@@ -148,6 +149,23 @@ inline int mkfs(const Host *h,U32 variant,const char *label,U32 flags) {
     formatting=false;
     return rc;
 }
+// Linux relatime is the default. Pure access-time updates do not invalidate
+// directory cursors or touch ctime. A read-only or clockless host never writes.
+inline int accessed(Mutation &tx,Inode &n) {
+    Volume &v=tx.v;
+    U32 policy=v.policy.flags;
+    if (!v.host.realtime_ns || v.readonly() || v.tiny() || v.plan ||
+        policy&IFS_EXT2_NOATIME || n.flags()&(noAtime|immutable) ||
+        (n.type==directory && (policy&IFS_EXT2_NODIRATIME))) return ok;
+    int64_t at=int32_t(u32(n.raw+8)),now=v.now();
+    if (now==at) return ok;
+    if (!(policy&IFS_EXT2_STRICTATIME) && at>int32_t(u32(n.raw+12)) &&
+        at>int32_t(u32(n.raw+16)) && now-at<86400) return ok;
+    EXT_TRY(preflight(v));
+    put32(n.raw+8,now);
+    n.dirty();
+    return tx.commit(true);
+}
 inline int enumerate(Mutation &tx,Inode &dir,U64 &cursor,U32 skip,IfsFsEntryV2 *out) {
     if (dir.type!=directory) return invalid;
     Directory list(tx,dir);
@@ -161,6 +179,7 @@ inline int enumerate(Mutation &tx,Inode &dir,U64 &cursor,U32 skip,IfsFsEntryV2 *
         EXT_TRY(n.load(tx,r.ino));
         if (r.type && r.type!=types[n.type]) return corrupt;
         EXT_TRY(fill(out,n,r.name));
+        EXT_TRY(accessed(tx,dir));
         cursor=pos;
         return ok;
     }
@@ -176,7 +195,9 @@ inline int list(void *id,const char *path,U32 index,IfsFsEntryV2 *out) {
 }
 inline int read(void *id,const char *path,U64 pos,void *buf,U32 bytes) {
     return lookup(id,path,[&](Mutation &tx,Inode &n,Name){
-        return n.type==file ? BlockMapper(tx,n).read(pos,buf,bytes) : invalid;
+        if (n.type!=file) return invalid;
+        EXT_TRY(BlockMapper(tx,n).read(pos,buf,bytes));
+        return bytes ? accessed(tx,n) : ok;
     },true);
 }
 inline int write(void *id,const char *path,U64 pos,const void *buf,U32 bytes) {
@@ -299,6 +320,7 @@ inline int readFile(void *id,void *key,U64 pos,void *buf,U32 cap,U32 *bytes) {
         if (pos>=n.size()) return ok;
         U32 count=least(cap,n.size()-pos);
         EXT_TRY(BlockMapper(tx,n).read(pos,buf,count));
+        if (count) EXT_TRY(accessed(tx,n));
         *bytes=count;
         return ok;
     });

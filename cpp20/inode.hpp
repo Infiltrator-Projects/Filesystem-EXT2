@@ -26,7 +26,7 @@ struct Inode {
         Group g;
         EXT_TRY(g.load(tx,(n-1)/v.ipg));
         U32 i=(n-1)%v.ipg;
-        if (!v.tiny()) {
+        if (!v.tiny() && !tx.rebuilding) {
             Page *imap;
             EXT_TRY(tx.page(g.imap,imap));
             if (!bit(imap->bytes(),i)) return corrupt;
@@ -39,7 +39,7 @@ struct Inode {
         if (fresh) return ok;
         for (U32 k=1;k<=socket;++k)
             if ((u16(raw)&0170000)==modes[k]) { type=k; break; }
-        if (!type || (!links() && !v.open(n,true)) || u32(raw+20)) return corrupt;
+        if (!type || (!links() && !tx.rebuilding && !v.open(n,true)) || u32(raw+20)) return corrupt;
         if (flags() & unknownLayout) return unsupported;
         if (type==file && size()>v.maxSize()) return corrupt;
         if (type==directory && (!size() || size()%v.bs)) return corrupt;
@@ -208,8 +208,10 @@ public:
     int write(U64 pos,const void *input,U32 count) {
         EXT_TRY(node.mutableData());
         if ((node.flags()&appendOnly) && pos!=node.size()) return denied;
-        if (pos>v.maxSize() || count>v.maxSize()-pos) return unsupported;
+        U64 limit=v.maxSize(true);
+        if (pos>limit || count>limit-pos) return unsupported;
         if (!count) return ok;
+        if (node.type==file) EXT_TRY(tx.fileSize(pos+count));
         if (pos>node.size()) EXT_TRY(zeroTail(node.size()));
         auto *from=static_cast<const Byte *>(input);
         while (count) {
@@ -227,7 +229,8 @@ public:
     int resize(U64 bytes) {
         EXT_TRY(node.mutableData());
         if (node.flags()&appendOnly) return denied;
-        if (bytes>v.maxSize()) return unsupported;
+        if (bytes>v.maxSize(true)) return unsupported;
+        if (node.type==file) EXT_TRY(tx.fileSize(bytes));
         if (bytes==node.size()) return ok;
         EXT_TRY(zeroTail(least(bytes,node.size())));
         if (bytes<node.size()) {

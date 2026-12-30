@@ -21,4 +21,19 @@ typedef struct {
     uint32_t reserved_blocks;
     uint16_t reserved_uid, reserved_gid;
 } IfsExt2LayoutOptions;
+
+/* Mount policy affects this exclusive session only. The host authorises
+ * ordinary operations. These fields supply creator identity and allocation
+ * policy, never a permission or credential bypass. */
+#define IFS_EXT2_NOATIME        0x01u
+#define IFS_EXT2_NODIRATIME     0x02u
+#define IFS_EXT2_STRICTATIME    0x04u
+#define IFS_EXT2_GRPID          0x08u
+#define IFS_EXT2_UPGRADE_REV0   0x10u
+#define IFS_EXT2_RECONNECT      0x20u
+typedef struct {
+    uint32_t flags;
+    uint32_t uid, gid;
+    uint32_t umask;
+} IfsExt2MountOptions;
 #endif

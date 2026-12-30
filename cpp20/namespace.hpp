@@ -26,11 +26,13 @@ inline int addName(Mutation &tx,const char *path,U32 type,
     U32 generation=u32(p+100)+1;
     memset(p,0,v.inodeBytes);
     child.type=type;
-    U32 mode=type==directory ? 0755 : type==link ? 0777 : type==file ? 0644 : 0600;
-    if (u16(parent.raw)&02000) {
+    U32 mode=type==directory || type==link ? 0777 : type==file ? 0666 : 0600;
+    put16(p+2,v.policy.uid); put16(p+120,v.policy.uid>>16);
+    put16(p+24,v.policy.gid); put16(p+122,v.policy.gid>>16);
+    if ((v.policy.flags & IFS_EXT2_GRPID) || (u16(parent.raw)&02000)) {
         put16(p+24,u16(parent.raw+24));
         put16(p+122,u16(parent.raw+122));
-        if (type==directory) mode|=02000;
+        if (type==directory && (u16(parent.raw)&02000)) mode|=02000;
     }
     put16(p,modes[type]|mode);
     put32(p+32,maskFlags(type,parent.flags() & inheritedFlags));

@@ -2,6 +2,7 @@
 #pragma once
 #include <infiltratr/filesystem_module_v2.h>
 #include "bytes.hpp"
+#include "../include/ext2_format.h"
 
 namespace ext2 {
 using Byte = uint8_t;
@@ -39,7 +40,7 @@ struct Device {
     bool cancelled() const { return host.cancelled && host.cancelled(host.context); }
     U32 now() const {
         U64 t = host.realtime_ns ? host.realtime_ns(host.context)/1000000000 : 0;
-        return least(t,UINT32_MAX);
+        return least(t,INT32_MAX);
     }
     void *allocate(size_t n) const { return host.allocate(host.context,n); }
     void release(void *p) const { if (p) host.release(host.context,p); }
@@ -111,8 +112,8 @@ struct Geometry {
     }
     // Limit the highest offset by the pointer tree and the 512-byte i_blocks
     // budget. A completely populated tree must include its index pages.
-    U64 maxSize() const {
-        if (!(roCompat & largeFile)) return 0x7fffffff;
+    U64 maxSize(bool expanding=false) const {
+        if (!expanding && !(roCompat & largeFile)) return 0x7fffffff;
         U64 p=bs/4, sectors=UINT32_MAX/(bs/512);
         // Linux 2.6.32 reserves all three levels of indirect metadata.
         U64 overhead=3+2*p+p*p;
@@ -172,6 +173,25 @@ struct Handle {
 struct Plan;
 struct Volume final : Device, Geometry {
     Byte super[1024]{};
+    IfsExt2MountOptions policy{0,0,0,0022};
+    int mountPolicy() {
+        if (host.structure_bytes<IFS_FS_HOST_V2_OPTIONS_BYTES || !host.options_bytes) return ok;
+        const void *data;
+        U32 bytes;
+        EXT_TRY(ifs_fs_host_options_v2(&host,"ext2",&data,&bytes));
+        // A format request may still be attached to the host on remount.
+        if (bytes==sizeof(IfsExt2FormatOptions) || bytes==sizeof(IfsExt2LayoutOptions)) return ok;
+        if (bytes!=sizeof(policy)) return invalid;
+        memcpy(&policy,data,sizeof(policy));
+        if (policy.flags & ~63u || policy.umask & ~0777u ||
+            ((policy.flags&IFS_EXT2_NOATIME) && (policy.flags&IFS_EXT2_STRICTATIME)))
+            return invalid;
+        return ok;
+    }
+    bool privilegedBlocks() const {
+        return !policy.uid || policy.uid==u16(super+80) ||
+               (u16(super+82) && policy.gid==u16(super+82));
+    }
     Handle *handles{};
     Plan *plan{};
     U32 hint{}, epoch{}, unlinked{};

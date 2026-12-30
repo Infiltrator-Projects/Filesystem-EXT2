@@ -229,14 +229,20 @@ public:
         return node.account(v,false);
     }
     int set(Key key,Value value,U32 flags=0,bool remove=false) {
-        if (!v.revision) return unsupported;
-        if (flags>2 || (value.size && !value.p)) return invalid;
+        EXT_TRY(tx.dynamicRevision());
+        if (flags>2 || (value.size && !value.p) || (remove && flags==1)) return invalid;
         if (value.size>v.bs) return full;
+        if (key.index==1 && node.type!=file && node.type!=directory) return denied;
+        if ((key.index==2 || key.index==3) && node.type==link) return unsupported;
         if (key.index==3 && node.type!=directory) return denied;
         if (!remove && (key.index==2 || key.index==3)) {
             Acl acl;
             EXT_TRY(acl.decode(value));
-            if (key.index==2) put16(node.raw,(u16(node.raw)&~0777u)|acl.mode(value.p));
+            if (key.index==2) {
+                put16(node.raw,(u16(node.raw)&~0777u)|acl.mode(value.p));
+                // A three-class access ACL is represented entirely by i_mode.
+                if (!acl.mask) { node.touch(v,false); remove=true; }
+            }
         }
         U32 inlineStart;
         EXT_TRY(body(inlineStart));
@@ -310,7 +316,10 @@ public:
         if (node.type==link) return ok;
         Value val{};
         int rc=Attributes(tx,parent).find(defaultKey,val);
-        if (rc==absent) return ok;
+        if (rc==absent) {
+            put16(node.raw,u16(node.raw)&~v.policy.umask);
+            return ok;
+        }
         if (rc) return rc;
         Acl acl;
         EXT_TRY(acl.decode(val));

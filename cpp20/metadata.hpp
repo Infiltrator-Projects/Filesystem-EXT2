@@ -4,11 +4,12 @@
 namespace ext2 {
 constexpr U32 fields=IFS_FS_METADATA_ALL&~IFS_FS_METADATA_CREATED;
 constexpr int64_t second=1000000000;
+inline int64_t timestamp(const Byte *p) { return second*int32_t(u32(p)); }
 inline int getMetadata(void *id,const char *path,IfsFsMetadataV2 *out) {
     if (!out || out->structure_bytes<sizeof(*out)) return invalid;
     return lookup(id,path,[&](Mutation &,Inode &n,Name){
         Byte *p=n.raw;
-        *out={sizeof(*out),fields,0,second*u32(p+16),second*u32(p+8),second*u32(p+12),
+        *out={sizeof(*out),fields,0,timestamp(p+16),timestamp(p+8),timestamp(p+12),
             u16(p),u16(p+2)|(u16(p+120)<<16),u16(p+24)|(u16(p+122)<<16),n.flags()};
         return ok;
     });
@@ -31,10 +32,12 @@ inline int setMetadata(void *id,const char *path,const IfsFsMetadataV2 *in) {
         if (mask&IFS_FS_METADATA_MODE) EXT_TRY(Attributes(tx,n).changeMode(in->mode));
         if (mask&IFS_FS_METADATA_OWNER) { put16(p+2,in->owner); put16(p+120,in->owner>>16); }
         if (mask&IFS_FS_METADATA_GROUP) { put16(p+24,in->group); put16(p+122,in->group>>16); }
-        n.touch(tx.v,false);
+        n.dirty();
         auto time=[&](U32 offset,int64_t ns) {
-            if (ns<0 || ns/second>UINT32_MAX) return invalid;
-            put32(p+offset,ns/second);
+            // Native EXT2 stores signed seconds. Round down before the epoch.
+            int64_t seconds=ns/second-(ns%second<0);
+            if (seconds<INT32_MIN || seconds>INT32_MAX) return invalid;
+            put32(p+offset,U32(seconds));
             return ok;
         };
         if (mask&IFS_FS_METADATA_ACCESSED) EXT_TRY(time(8,in->accessed_ns));
@@ -49,7 +52,10 @@ inline int symlink(void *id,const char *path,const char *target) {
 inline int readlink(void *id,const char *path,char *buf,U32 cap,U32 *count) {
     if (!count) return invalid;
     *count=0;
-    return lookup(id,path,[&](Mutation &tx,Inode &n,Name){return readLink(tx,n,buf,cap,count);});
+    return lookup(id,path,[&](Mutation &tx,Inode &n,Name){
+        EXT_TRY(readLink(tx,n,buf,cap,count));
+        return accessed(tx,n);
+    });
 }
 inline int hardlink(void *id,const char *path,const char *to) {
     return mutate(id,[&](Mutation &tx){
@@ -109,7 +115,7 @@ inline int changeAttr(void *id,const char *path,const char *key,const void *buf,
     });
 }
 inline int setAttr(void *id,const char *path,const char *key,const void *buf,U32 len,U32 flags) {
-    return changeAttr(id,path,key,buf,len,flags);
+    return changeAttr(id,path,key,buf,len,flags,!buf && !len);
 }
 constexpr char accessAcl[]="system.posix_acl_access";
 inline int getAcl(void *id,const char *path,void *buf,U32 cap,U32 *bytes) {

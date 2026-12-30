@@ -88,6 +88,9 @@ public:
     Volume &v;
     Byte sb[1024]{};
     U32 hint,orphan{};
+    // Used only while reconstructing ownership. A complete, non-overlapping
+    // namespace must be proved before any corrected maps can be committed.
+    bool rebuilding{};
     bool closing{},verifyPayload{};
     explicit Mutation(Volume &volume) : v(volume),hint(v.hint) {
         memcpy(saved,v.super,1024);
@@ -116,7 +119,21 @@ public:
         out=p;
         return ok;
     }
-    int commit() {
+    int dynamicRevision() {
+        if (v.revision || u32(sb+76)) return ok;
+        if (!(v.policy.flags & IFS_EXT2_UPGRADE_REV0)) return unsupported;
+        put32(sb+76,1);
+        put32(sb+84,v.firstInode);
+        put16(sb+88,v.inodeBytes);
+        return ok;
+    }
+    int fileSize(U64 size) {
+        if (size<=0x7fffffff || (u32(sb+100)&largeFile)) return ok;
+        EXT_TRY(dynamicRevision());
+        put32(sb+100,u32(sb+100)|largeFile);
+        return ok;
+    }
+    int commit(bool accessOnly=false) {
         if (v.readonly()) return denied;
         if (v.poisoned) return io;
         if (v.cancelled()) return busy;
@@ -125,6 +142,7 @@ public:
         int rc=publish(scratch.get());
         if (rc) { undo(scratch.get()); return rc; }
         memcpy(v.super,sb,1024);
+        v.revision=u32(sb+76);
         v.compat=u32(sb+92);
         v.roCompat=u32(sb+100);
         v.hint=hint;
@@ -134,7 +152,7 @@ public:
                 if (f->number==orphan) f->unlinked=true;
         }
         if (closing) --v.unlinked;
-        ++v.epoch;
+        if (!accessOnly) ++v.epoch;
         return ok;
     }
 };
@@ -179,7 +197,7 @@ struct Allocator {
         if (g.metadata(v,n)) return corrupt;
         Page *p;
         EXT_TRY(tx.page(g.map,p));
-        return bit(p->bytes(),n-g.base) ? ok : corrupt;
+        return tx.rebuilding || bit(p->bytes(),n-g.base) ? ok : corrupt;
     }
     int toggle(Group &g, bool inode, U32 k, bool take, bool directory=false) {
         if (k >= (inode ? v.ipg : g.count)) return corrupt;
@@ -210,6 +228,7 @@ struct Allocator {
         return toggle(g,true,(n-1)%v.ipg,false,directory);
     }
     int reserve(bool inode, U32 near, U32 &number, bool directory=false) {
+        if (!inode && !v.privilegedBlocks() && u32(tx.sb+12)<=u32(tx.sb+8)) return full;
         U32 start=near;
         if (!inode && tx.hint>=v.first && tx.hint<v.blocks &&
             v.groupOf(tx.hint)==near) start=v.groupOf(tx.hint);

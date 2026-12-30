@@ -50,7 +50,11 @@ static int diagnose(void *id,U32 flags,U64 *out,bool deep,bool fix) {
         v.checked=false;
         int rc=Audit(v,false,deep).run();
         if (rc!=corrupt) return rc;
-        if (fix) EXT_TRY(Audit(v,true,false).run());
+        if (fix) {
+            EXT_TRY(Audit(v,true,false,true).run());
+            v.checked=false;
+            EXT_TRY(Audit(v,false,false).run());
+        }
         *out=1;
         return ok;
     });
