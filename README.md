@@ -23,13 +23,15 @@ Superblock and group descriptors locate inode and block allocation bitmaps and i
 
 ## 3. Common V2 implementation and capabilities
 
-On clean 4 KiB EXT2 volumes created by mke2fs, file operations also accept sparse-super groups with 256-byte inodes, contiguous group metadata and a single primary descriptor block. The allocator checks the reserved descriptor space and both allocation bitmaps before use. The directory index feature may be present, but an indexed parent is outside this writer's supported set. Online resizing, recovery and relocation retain their original geometry restrictions. A dirty sparse-super volume requires independent filesystem checking.
+This branch builds one freestanding C++20 implementation of `EXT2.so`. It exports the existing `infiltrator_filesystem_api_v2` C entry point. The Common V2 host supplies bounded sector I/O, memory, durability and optional services. The existing C implementation and platform adapters remain available for comparison and fixture tests. The installed driver does not link them.
 
-The hosted Common V2 descriptor exposes probe, mount/unmount, stat, directory listing, read, write and create; volume query, sync, label read and native format; mode retrieval; allocation mapping; and extent mapping plus relocation plan, execute, verify and recovery. The freestanding read-only build excludes hosted mutation and relocation. These are declared operations, not a claim of complete EXT2 mutation or recovery across all media; the native engine's per-operation feature and integrity restrictions apply. The canonical entry point is `infiltrator_filesystem_api_v2`. Consumers must negotiate the actual profile and operation masks and use bounded, partition-relative host I/O. A source-level callback does not by itself establish that every format variant or host profile is qualified.
+The provider implements core operations, file and directory handles, POSIX metadata, hard and symbolic links, special inodes, extended attributes, ACLs, format profiles, volume maintenance, physical allocation queries and relocation. Format variant 2 keeps the existing 4 KiB Linux revision 1 default. Variant 0 selects 1 KiB revision 0. The [format options](include/ext2_format.h) select other native geometries. See the [implementation and test record](docs/CXX20-QUALIFICATION.md) for the tested combinations and limits.
 
 ## 4. Integrity, mutation, allocation and recovery
 
-A hosted CREATE callback is not evidence of arbitrary filesystem repair or crash-atomic writes. EXT2 has no native journal; relocation and recovery need their own qualification. For destructive operations, require the applicable exclusive writable host, durability contract and format-specific validation. Never silently substitute a kernel or FUSE driver or treat a rejected or unavailable operation as success. Preserve original disk-format semantics; relocation and recovery are separate from ordinary file I/O.
+Writable hosts must have exclusive access and durable flushes. The provider checks ownership before its first normal mutation. A rename, unlink or file write stages its complete change before issuing writes. Reported I/O errors trigger restoration of the original blocks. When restoration fails the session rejects further I/O. An abrupt stop can still require native checking. EXT2 has no journal.
+
+Relocation uses a separate plan and bounded batches. Each batch writes and reads back the destination before changing live pointers. Releasing the plan permits ordinary mutation again. The verifier checks the payload, sparse mapping, placement, free space and ownership after the move.
 
 ## 5. Build, installation and release
 
@@ -37,11 +39,11 @@ The target installation is `/System/Filesystems/EXT2.so` and `/System/Resources/
 
 ## 6. Qualification and limitations
 
-[Recorded qualification workflow](https://github.com/Infiltrator-Projects/Filesystem-EXT2/actions/runs/45534075017) · [Current workflows](https://github.com/Infiltrator-Projects/Filesystem-EXT2/actions?query=branch%3Amain). A successful workflow establishes the tested scope only, not complete original-format parity, physical-media crash safety, or production BOOT/kernel integration. Use disposable images for destructive qualification.
+[Branch qualification runs](https://github.com/Infiltrator-Projects/Filesystem-EXT2/actions/workflows/ext2-cxx20.yml?query=branch%3Arewrite%2Fext2-cxx20) cover the original Linux 2.6.32 guest, current Linux and BOOT, independent filesystem tools, fault injection, a pinned baseline and hosted sanitizers. The [qualification record](docs/CXX20-QUALIFICATION.md) explains what the results establish. Use disposable images for destructive tests. This development branch does not publish a release.
 
 ## 7. Technical references and provenance
 
-- [Provider implementation](module/ext2_common.c)
+- [C++20 driver](cpp20/provider.cpp) and [historical C provider](module/ext2_common.c)
 - [Native design](native/filesystems/ext2/DESIGN.md)
 - [Migration and source history](MIGRATION_STATUS.md)
 - [Original-format reference source](docs/EXT2.pdfstreams) and [PDF](docs/EXT2.pdf)

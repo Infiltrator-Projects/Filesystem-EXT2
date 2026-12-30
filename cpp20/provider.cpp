@@ -81,7 +81,7 @@ static int plan(void *id,const char *path,U32 policy,void **out) {
         if (v.plan || v.handles) return busy;
         void *mem=v.allocate(sizeof(Plan));
         if (!mem) return oom;
-        v.plan=new(mem) Plan{token(),nullptr,false,u32(v.super+12)};
+        v.plan=new(mem) Plan{token(),nullptr,false,u32(v.super+12),false};
         int rc=buildPlan(v,policy);
         if (rc) releasePlan(v);
         else *out=reinterpret_cast<void *>(v.plan->id);

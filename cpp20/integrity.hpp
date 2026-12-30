@@ -118,8 +118,15 @@ class Audit {
         EXT_TRY(inspect(dir));
         Directory d(scan,dir);
         if (dir.flags()&indexed) EXT_TRY(d.index({},nullptr));
+        // Directory records stay pinned by scan. Track exact names so an
+        // ambiguous directory cannot pass solely on its inode link counts.
+        struct Seen { Name name; U32 next; };
+        U32 slots=dir.size()/12+1;
+        Buffer<Seen> names(v,slots);
+        Buffer<U32> heads(v,slots);
+        if (!names || !heads) return oom;
         U64 cursor=0;
-        U32 self=0,up=0,children=0;
+        U32 self=0,up=0,children=0,used=0;
         Record r;
         for (;;) {
             int rc=d.next(cursor,r);
@@ -133,7 +140,16 @@ class Audit {
                 if (r.ino!=refs[number].parent || ++up!=1) return corrupt;
                 continue;
             }
-            if (r.ino<v.firstInode) return corrupt;
+            if (r.ino<v.firstInode || used+1>=slots) return corrupt;
+            U32 hash=2166136261u;
+            for (U32 j=0;j<r.name.len;++j) hash=(hash^Byte(r.name.p[j]))*16777619u;
+            U32 &head=heads[hash%slots];
+            for (U32 j=head;j;j=names[j].next) {
+                const Name &other=names[j].name;
+                if (other.len==r.name.len && !memcmp(other.p,r.name.p,other.len)) return corrupt;
+            }
+            names[++used]={r.name,head};
+            head=used;
             Ref &ref=refs[r.ino];
             Inode child;
             EXT_TRY(child.load(scan,r.ino));

@@ -98,6 +98,7 @@ struct Plan {
     Move *first;
     bool executed;
     U32 freeBlocks;
+    bool started;
 };
 inline void releasePlan(Volume &v) {
     if (!v.plan) return;
@@ -172,12 +173,13 @@ inline int buildPlan(Volume &v,U32 policy) {
         for (U32 j=0;j<v.ipg;++j) {
             U32 ino=i*v.ipg+j+1;
             if (ino<v.firstInode || !bit(im->bytes(),j)) continue;
+            Mutation scan(v);
             Inode n;
-            EXT_TRY(n.load(tx,ino));
+            EXT_TRY(n.load(scan,ino));
             if (n.type!=file || (n.flags()&protectedFlags) || !n.size()) continue;
             Move m{};
             bool fragmented=false;
-            EXT_TRY(fingerprint(tx,n,m,false,fragmented));
+            EXT_TRY(fingerprint(scan,n,m,false,fragmented));
             if (!m.blocks) continue;
             m.gap=policy ? ceilDiv(m.blocks,10) : 0;
             if (U64(m.blocks)+m.gap>available) return full;
@@ -194,30 +196,41 @@ inline int buildPlan(Volume &v,U32 policy) {
 }
 inline int relocate(Volume &v,U64 *out) {
     if (v.readonly()) return denied;
-    if (v.plan->executed) return busy;
-    Mutation tx(v);
-    U64 bytes=0;
+    if (v.plan->started) return busy;
+    v.plan->started=true;
+    // Moving a volume must not stage a second copy of all its files in RAM.
+    // Each batch leaves a valid map. After an error the byte count includes
+    // only completed batches. A retry requires a freshly computed plan.
+    const U32 batchBlocks=(256*1024)/v.bs;
     for (Move *m=v.plan->first;m;m=m->next) {
-        Inode n;
-        EXT_TRY(n.load(tx,m->inode));
-        BlockMapper map(tx,n);
         U32 count=0;
-        for (U64 i=0;i<ceilDiv(n.size(),v.bs);) {
-            BlockMapper::Location loc;
-            EXT_TRY(map.locate(i,loc));
-            if (loc.block) {
-                if (count>=m->blocks) return corrupt;
-                EXT_TRY(map.move(i,m->base+count++));
-                bytes+=least(v.bs,n.size()-i*v.bs);
+        U64 next=0,limit=ceilDiv(m->size,v.bs);
+        while (next<limit) {
+            Mutation tx(v);
+            tx.verifyPayload=true;
+            Inode n;
+            EXT_TRY(n.load(tx,m->inode));
+            if (n.size()!=m->size) return corrupt;
+            BlockMapper map(tx,n);
+            U64 bytes=0;
+            U32 staged=0;
+            while (next<limit && staged<batchBlocks) {
+                BlockMapper::Location loc;
+                EXT_TRY(map.locate(next,loc));
+                if (loc.block) {
+                    if (count>=m->blocks) return corrupt;
+                    EXT_TRY(map.move(next,m->base+count++));
+                    bytes+=least(v.bs,n.size()-next*v.bs);
+                    ++staged;
+                }
+                next+=loc.run;
             }
-            i+=loc.run;
+            if (bytes) EXT_TRY(tx.commit());
+            *out+=bytes;
         }
-        if (count!=m->blocks || n.size()!=m->size) return corrupt;
+        if (count!=m->blocks) return corrupt;
     }
-    tx.verifyPayload=true;
-    if (bytes) EXT_TRY(tx.commit());
     v.plan->executed=true;
-    *out=bytes;
     return ok;
 }
 inline int verifyMoves(Volume &v) {

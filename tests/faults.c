@@ -9,7 +9,7 @@ enum { bytes=16*1024*1024, payload=13*4096+31 };
 enum { read_call, write_call, alloc_call, flush_call, classes };
 static unsigned char *disk,*snapshot,source[payload];
 static unsigned calls[classes],target,ordinal,live,sector;
-static int sticky,cancel;
+static int sticky,cancel,interrupt_move;
 static int fail(unsigned what) {
     unsigned n=++calls[what];
     return target==what && ordinal && (n==ordinal || (sticky && n>ordinal));
@@ -42,7 +42,12 @@ static void free_mem(void *ctx,void *p) {
     --live;
     free(p);
 }
-static int barrier(void *ctx) { REQUIRE(ctx==disk); return fail(flush_call)?-1:0; }
+static int barrier(void *ctx) {
+    REQUIRE(ctx==disk);
+    if(interrupt_move==2) {interrupt_move=0; return -1;}
+    if(interrupt_move && disk[1082]==1) interrupt_move=2;
+    return fail(flush_call)?-1:0;
+}
 static int cancelled(void *ctx) { REQUIRE(ctx==disk); return cancel; }
 static int random_fixture(void *ctx,void *p,uint32_t n) {
     REQUIRE(ctx==disk);
@@ -67,6 +72,33 @@ static void finish(void) {
     REQUIRE(!files->close(v,handle));
     REQUIRE(!core->unmount(v));
     REQUIRE(!live);
+}
+static void move_failure(void) {
+    const IfsFsDefragOpsV2 *defrag=(const void *)ifs_fs_group_v2(
+        infiltrator_filesystem_api_v2(),IFS_FS_GROUP_DEFRAG);
+    static unsigned char original[600*1024],check[600*1024];
+    for(size_t i=0;i<sizeof(original);++i) original[i]=(unsigned char)(i^(i>>12));
+    restore();
+    REQUIRE(!files->close(v,handle));
+    REQUIRE(!core->write(v,"/sample",0,original,sizeof(original)));
+    void *plan=NULL;
+    REQUIRE(!defrag->plan(v,"/",10,&plan));
+    uint64_t moved=0,errors=1;
+    interrupt_move=1;
+    REQUIRE(defrag->execute(v,plan,&moved)==IFS_FS_IO_ERROR);
+    REQUIRE(!interrupt_move && moved==256*1024);
+    defrag->release_plan(v,plan);
+    REQUIRE(!core->unmount(v) && !live);
+    REQUIRE(!core->mount(&h,&v,&info));
+    REQUIRE(!vol->scrub(v,0,&errors) && !errors);
+    REQUIRE(!core->read(v,"/sample",0,check,sizeof(check)));
+    REQUIRE(!memcmp(original,check,sizeof(original)));
+    REQUIRE(!defrag->plan(v,"/",10,&plan));
+    REQUIRE(!defrag->execute(v,plan,&moved) && moved==sizeof(original));
+    REQUIRE(!defrag->verify(v,plan));
+    defrag->release_plan(v,plan);
+    REQUIRE(!core->unmount(v) && !live);
+    printf("RELOCATION_RETRY_PASS sector=%u\n",sector);
 }
 static void run(void) {
     h=(IfsFsHostRuntimeV2){.abi_version=IFS_FS_HOST_ABI_V2,.structure_bytes=sizeof(h),
@@ -116,6 +148,7 @@ static void run(void) {
     REQUIRE(!reported && disk[1082]==2);
     REQUIRE(core->write(v,"/sample",0,"x",1)==IFS_FS_IO_ERROR);
     finish();
+    move_failure();
     /* Every attempt above starts from the identical image, including slack. */
     printf("FAULTS_PASS sector=%u read=%u write=%u alloc=%u flush=%u\n",
         sector,counts[0],counts[1],counts[2],counts[3]);
