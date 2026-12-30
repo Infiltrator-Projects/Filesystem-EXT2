@@ -211,8 +211,47 @@ static void repair(const char *path) {
     CHECK(close(image.fd)==0);
     puts("NATIVE_OWNERSHIP_REPAIR_REFUSAL_AND_RECONNECT_PASS");
 }
+static void backup(const char *path) {
+    start(path,0);
+    mount_volume();
+    OK(core->create(v,"/saved",IFS_FS_ENTRY_FILE));
+    OK(core->write(v,"/saved",0,"survivor",8));
+    clean();
+    uint32_t map=get(2048,4);
+    CHECK(map>2 && get(8193*1024+56,2)==0xef53);
+    put(1024+56,0,2); put(2048,0,4);
+    uint32_t variant=0;
+    CHECK(core->probe(&host,&variant)!=IFS_FS_OK);
+    CHECK(core->mount(&host,&v,&info)!=IFS_FS_OK);
+    unsigned writes=image.writes;
+    IfsExt2MountOptions policy={.superblock_1k=8193};
+    options(&policy);
+    CHECK(core->mount(&host,&v,&info)==IFS_FS_ACCESS);
+    IfsFsHostRuntimeV2 writable=host;
+    host.capabilities=IFS_FS_HOST_READ_ONLY|IFS_FS_HOST_CLOCK;
+    host.write_at=NULL; host.flush=NULL;
+    mount_volume();
+    read_bytes("/saved",0,"survivor");
+    clean();
+    CHECK(writes==image.writes);
+    host=writable;
+    policy.flags=IFS_EXT2_RESTORE_PRIMARY;
+    image.fail_flush=image.flushes+2;
+    CHECK(core->mount(&host,&v,&info)==IFS_FS_IO_ERROR && !v);
+    image.fail_flush=0;
+    CHECK(!get(1024+56,2) && !get(2048,4));
+    mount_volume();
+    clean();
+    CHECK(get(1024+56,2)==0xef53 && get(2048,4)==map);
+    policy=(IfsExt2MountOptions){0};
+    mount_volume();
+    read_bytes("/saved",0,"survivor");
+    clean();
+    CHECK(close(image.fd)==0);
+    puts("NATIVE_ALTERNATE_SUPERBLOCK_READ_ONLY_AND_RESTORE_PASS");
+}
 int main(int argc,char **argv) {
-    CHECK(argc==3);
+    CHECK(argc==4);
     const IfsFsModuleApiV2 *api=infiltrator_filesystem_api_v2();
     core=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_CORE);
     meta=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_METADATA);
@@ -220,5 +259,6 @@ int main(int argc,char **argv) {
     handles=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_HANDLES);
     metadata(argv[1]);
     repair(argv[2]);
+    backup(argv[3]);
     return 0;
 }

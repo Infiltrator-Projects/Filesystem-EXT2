@@ -67,6 +67,7 @@ inline int probe(const Host *h,U32 *variant) {
     *variant=0;
     if (!ifs_fs_host_v2_valid(h) || h->volume_bytes<2048) return invalid;
     Volume v(*h);
+    EXT_TRY(v.mountPolicy());
     EXT_TRY(v.load());
     *variant=2;
     return ok;
@@ -75,7 +76,14 @@ inline int initialise(Volume &v,IfsFsVolumeInfoV2 *info) {
     EXT_TRY(v.mountPolicy());
     EXT_TRY(v.load());
     const U32 state=u16(v.super+58);
-    if (state!=1) {
+    if (v.alternate) {
+        if (u32(v.super+232) || (state&~3u)) return corrupt;
+        EXT_TRY(Audit(v,!v.readonly(),false).run());
+        if (!v.readonly()) {
+            v.alternate=0;
+            v.recovered=true;
+        }
+    } else if (state!=1) {
         if (v.readonly()) return denied;
         // Linux clears VALID_FS during a writable mount. Interrupted writes
         // may also leave ERROR_FS set. Only publish after a full ownership walk.

@@ -139,6 +139,9 @@ public:
         if (v.cancelled()) return busy;
         Buffer<> scratch(v,v.bs);
         if (!scratch) return oom;
+        // The backup is the source for restoration. Undo must re-create
+        // exactly the primary bytes present before the attempt, even if bad.
+        if (v.alternate) EXT_TRY(v.read(1024,saved,1024));
         int rc=publish(scratch.get());
         if (rc) { undo(scratch.get()); return rc; }
         memcpy(v.super,sb,1024);

@@ -31,9 +31,13 @@ typedef struct {
 #define IFS_EXT2_GRPID          0x08u
 #define IFS_EXT2_UPGRADE_REV0   0x10u
 #define IFS_EXT2_RECONNECT      0x20u
+#define IFS_EXT2_RESTORE_PRIMARY 0x40u
 typedef struct {
     uint32_t flags;
     uint32_t uid, gid;
     uint32_t umask;
+    /* Explicit backup superblock, in Linux sb= units of 1024 bytes.
+     * Zero selects the primary. Restoration requires the separate flag. */
+    uint32_t superblock_1k;
 } IfsExt2MountOptions;
 #endif

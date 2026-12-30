@@ -81,8 +81,11 @@ make_run() {
   local destination=$1 source_hash
   source_hash=$(revision)
   [[ $source_hash =~ ^[0-9a-f]{40}$ ]] || { echo 'Invalid source revision' >&2; return 1; }
-  # Only the pinned checkout bootstrap is published, not a source archive.
-  sed "s/@SOURCE_REVISION@/$source_hash/g" standalone/run-header.sh > "$destination"
+  local provider inputs
+  provider=$(sha256sum docs/PROVIDER.sha256 | cut -d' ' -f1)
+  inputs=$(sha256sum docs/RELEASE.sha256 | cut -d' ' -f1)
+  sed -e "s/@SOURCE_REVISION@/$source_hash/g" -e "s/@PROVIDER_HASH@/$provider/g" \
+      -e "s/@RELEASE_HASH@/$inputs/g" standalone/run-header.sh > "$destination"
   chmod 0755 "$destination"
 }
 release() {

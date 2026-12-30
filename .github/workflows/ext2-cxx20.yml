@@ -30,6 +30,11 @@ jobs:
           dpkg-deb -f dist/*.deb
           dpkg-deb -x dist/*.deb "$RUNNER_TEMP/ext2"
           bash tests/check-single-driver.sh "$RUNNER_TEMP/ext2/System/Filesystems/EXT2.so"
+      - name: Rebuild the native package from the checkout without network access
+        run: |
+          sudo unshare -n -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups \
+            bash dist/*.run --source "$PWD" --build-only --output "$RUNNER_TEMP/native"
+          bash standalone/check-package.sh "$RUNNER_TEMP"/native/*.deb --profile aggressive
       - name: Run existing regression tests including e2fsck
         run: make test
       - uses: actions/checkout@v4

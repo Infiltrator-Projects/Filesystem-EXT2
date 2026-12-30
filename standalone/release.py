@@ -92,26 +92,11 @@ def build_deb(profile, dest):
 
 
 def create_run(path):
-    # The release asset contains a shell bootstrap, not a source archive.
-    # Fetch the exact Git commit, independently verify its object ID, and
-    # let the checked-out builder acquire its local build tools.
-    revision = source_revision()
-    header = """#!/bin/sh
-set -eu
-if [ "$#" -gt 0 ] && [ "$1" = "--help" ]; then
-    echo "Usage: __NAME__ [--profile aggressive] [--build-only --output DIRECTORY]"
-    exit 0
-fi
-command -v git >/dev/null 2>&1 || { echo "git is required to fetch the pinned source" >&2; exit 1; }
-command -v python3 >/dev/null 2>&1 || { echo "python3 is required by the existing native builder" >&2; exit 1; }
-temp=$(mktemp -d)
-trap 'rm -rf -- "$temp"' EXIT HUP INT TERM
-git init -q "$temp/source"
-git -C "$temp/source" fetch --quiet --depth=1 https://github.com/Infiltrator-Projects/Filesystem-EXT2.git __REVISION__
-git -C "$temp/source" checkout --quiet --detach FETCH_HEAD
-test "$(git -C "$temp/source" rev-parse HEAD)" = '__REVISION__'
-python3 "$temp/source/standalone/release.py" install "$@"
-""".replace("__NAME__", path.name).replace("__REVISION__", revision)
+    header = (ROOT / "standalone/run-header.sh").read_text(encoding="utf-8")
+    header = header.replace("@SOURCE_REVISION@", source_revision())
+    for manifest in ("PROVIDER", "RELEASE"):
+        digest = hashlib.sha256((ROOT / "docs" / (manifest + ".sha256")).read_bytes()).hexdigest()
+        header = header.replace("@" + manifest + "_HASH@", digest)
     path.write_text(header, encoding="utf-8")
     path.chmod(0o755)
 

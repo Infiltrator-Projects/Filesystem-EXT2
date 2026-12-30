@@ -173,7 +173,19 @@ struct Handle {
 struct Plan;
 struct Volume final : Device, Geometry {
     Byte super[1024]{};
-    IfsExt2MountOptions policy{0,0,0,0022};
+    IfsExt2MountOptions policy{0,0,0,0022,0};
+    U32 alternate{};
+    U32 descriptorBlock(U32 g) const {
+        if (alternate) {
+            U32 per=bs/32;
+            bool traditional=!(incompat&metaBg) || alternate/per<firstMeta;
+            if (traditional && (!(incompat&metaBg) || g/per<firstMeta))
+                return start(alternate)+1+g/per;
+            if (!traditional && alternate/per==g/per &&
+                (alternate%per==1 || alternate%per==per-1)) return start(alternate)+1;
+        }
+        return Geometry::descriptorBlock(g);
+    }
     int mountPolicy() {
         if (host.structure_bytes<IFS_FS_HOST_V2_OPTIONS_BYTES || !host.options_bytes) return ok;
         const void *data;
@@ -183,7 +195,8 @@ struct Volume final : Device, Geometry {
         if (bytes==sizeof(IfsExt2FormatOptions) || bytes==sizeof(IfsExt2LayoutOptions)) return ok;
         if (bytes!=sizeof(policy)) return invalid;
         memcpy(&policy,data,sizeof(policy));
-        if (policy.flags & ~63u || policy.umask & ~0777u ||
+        if (policy.flags & ~127u || policy.umask & ~0777u ||
+            ((policy.flags&IFS_EXT2_RESTORE_PRIMARY) && (!policy.superblock_1k || readonly())) ||
             ((policy.flags&IFS_EXT2_NOATIME) && (policy.flags&IFS_EXT2_STRICTATIME)))
             return invalid;
         return ok;
@@ -207,8 +220,30 @@ struct Volume final : Device, Geometry {
     bool poisoned{}, recovered{}, checked{};
     explicit Volume(const Host &h) : Device(h) {}
     int load() {
-        EXT_TRY(read(1024,super,sizeof(super)));
-        return decode(super,host.volume_bytes,!readonly());
+        U64 pos=policy.superblock_1k ? U64(policy.superblock_1k)*1024 : 1024;
+        if (pos>host.volume_bytes-1024) return invalid;
+        EXT_TRY(read(pos,super,sizeof(super)));
+        EXT_TRY(decode(super,host.volume_bytes,!readonly()));
+        if (!policy.superblock_1k) return ok;
+        if (pos%bs || pos/bs>=blocks || pos/bs<=first) return invalid;
+        U32 group=groupOf(pos/bs);
+        if (!group || !hasSuper(group) || start(group)!=pos/bs ||
+            (revision && u16(super+90)!=(group&0xffff))) return corrupt;
+        if (!readonly() && !(policy.flags & IFS_EXT2_RESTORE_PRIMARY)) return denied;
+        if (!readonly()) {
+            Byte primary[1024];
+            EXT_TRY(read(1024,primary,1024));
+            // An older replica of a differently sized or upgraded volume
+            // cannot authorise rolling that volume back to another geometry.
+            if (u16(primary+56)==0xef53 &&
+                (u32(primary+4)!=blocks || u32(primary+76)!=revision ||
+                 u32(primary+32)!=bpg || u32(primary+40)!=ipg ||
+                 u32(primary+24)!=u32(super+24) ||
+                 (revision && memcmp(primary+88,super+88,2)) ||
+                 memcmp(primary+92,super+92,28))) return corrupt;
+        }
+        alternate=group;
+        return ok;
     }
     bool tiny() const { return inodes<firstInode; }
     int writable() const {

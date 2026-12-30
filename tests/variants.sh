@@ -43,8 +43,10 @@ done
 for block in 8192 16384 32768 65536; do
     "$testbin" wide wide.img "$block"
     e2fsck -fn wide.img
-    debugfs -R 'stat /large' wide.img 2>/dev/null | grep -q "Size: $((12*block+2)) "
-    rm wide.img
+    debugfs -R 'dump /large payload.wide' wide.img
+    test "$(stat -c%s payload.wide)" -eq "$((12*block+2))"
+    test "$(tail -c5 payload.wide)" = split
+    rm wide.img payload.wide
 done
 # Cross the 32-group descriptor boundary in both directions. Check the
 # resulting media before returning it to the provider for another resize.

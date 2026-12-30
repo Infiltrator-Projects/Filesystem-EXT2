@@ -330,7 +330,7 @@ class Audit {
         }
         if (free!=u16(group.d+12) || unused!=u16(group.d+14) ||
             dirs[g]!=u16(group.d+16)) {
-            if (!repairing) return corrupt;
+            if (!repairing && !v.alternate) return corrupt;
             put16(group.d+12,free); put16(group.d+14,unused); put16(group.d+16,dirs[g]);
             group.descriptor->kind=Kind::summary;
         }
@@ -377,7 +377,24 @@ public:
             put32(tx.sb+12,blocks); put32(tx.sb+16,inodes);
             tx.rebuilding=false;
             EXT_TRY(linkRecovered());
+            if (v.alternate) {
+                if (v.revision) put16(tx.sb+90,0);
+                for (U32 i=0;i<v.descriptors;++i) {
+                    U32 group=i*(v.bs/32);
+                    U32 from=v.descriptorBlock(group),to=v.Geometry::descriptorBlock(group);
+                    if (from==to) continue;
+                    Page *source,*primary;
+                    EXT_TRY(tx.page(from,source));
+                    EXT_TRY(tx.page(to,primary));
+                    memcpy(primary->bytes(),source->bytes(),v.bs);
+                    primary->kind=Kind::summary;
+                }
+            }
             EXT_TRY(tx.commit());
+        } else if (v.alternate) {
+            // Backups intentionally do not track day-to-day counter changes.
+            put32(v.super+12,blocks);
+            put32(v.super+16,inodes);
         } else if (blocks!=u32(tx.sb+12) || inodes!=u32(tx.sb+16)) return corrupt;
         v.checked=true;
         return ok;
