@@ -91,7 +91,71 @@ class Attributes {
         }
         return h;
     }
+    // Some tools place small values after i_extra_isize. Offsets in that
+    // area are relative to the first entry. External offsets start at the
+    // block header. The kernel-compatible writer uses external storage.
+    int body(U32 &start) const {
+        start=0;
+        if (v.inodeBytes==128) return ok;
+        U32 extra=u16(node.raw+128);
+        if (extra%4 || extra>v.inodeBytes-128) return corrupt;
+        U32 pos=128+extra;
+        if (pos+4<=v.inodeBytes && u32(node.raw+pos)==magic) {
+            if (!(u32(tx.sb+92)&extAttr) || pos+8>v.inodeBytes) return corrupt;
+            start=pos;
+        }
+        return ok;
+    }
+    struct Item { Key key; Value value; };
     template<class F> int walk(F visit) {
+        U32 start;
+        EXT_TRY(body(start));
+        if (!start) return walkExternal(visit);
+        U32 bytes=v.inodeBytes-start-4,limit=bytes;
+        Byte *p=node.raw+start+4;
+        U32 max=(bytes+v.bs)/16;
+        Buffer<Item> list(v,max);
+        if (!list) return oom;
+        U32 count=0;
+        auto add=[&](Key key,Value val) {
+            if (count==max) return corrupt;
+            U32 i=count;
+            while (i && list[i-1].key.compare(key)>0) { list[i]=list[i-1]; --i; }
+            if (i && !list[i-1].key.compare(key)) return corrupt;
+            list[i]={key,val};
+            ++count;
+            return ok;
+        };
+        for (U32 at=0;;) {
+            if (at+4>limit) return corrupt;
+            Byte *e=p+at;
+            if (!u32(e)) break;
+            if (at+16>limit || !e[1] || u32(e+4)) return corrupt;
+            U32 off=u16(e+2),len=u32(e+8);
+            if (off%4 || off>bytes || len>bytes-off) return corrupt;
+            if (len) {
+                limit=least(limit,off);
+                for (U32 i=0;i<count;++i) {
+                    Value x=list[i].value;
+                    if (x.size && x.p<p+off+len && p+off<x.p+x.size) return corrupt;
+                }
+            }
+            at+=align4(16+e[0]);
+            if (at+4>limit) return corrupt;
+            Key k{e[1],{reinterpret_cast<const char *>(e+16),e[0]}};
+            Value val{p+off,len};
+            if (k.index==2 || k.index==3) {
+                Acl acl;
+                if (k.name.len || acl.decode(val)) return corrupt;
+            }
+            EXT_TRY(add(k,val));
+        }
+        EXT_TRY(walkExternal(add));
+        for (U32 i=0;i<count;++i) EXT_TRY(visit(list[i].key,list[i].value));
+        return ok;
+    }
+
+    template<class F> int walkExternal(F visit) {
         if (!node.ea()) return ok;
         if (!(u32(tx.sb+92)&extAttr) || node.sectors()<v.bs/512) return corrupt;
         EXT_TRY(Allocator(tx).check(node.ea()));
@@ -174,6 +238,8 @@ public:
             EXT_TRY(acl.decode(value));
             if (key.index==2) put16(node.raw,(u16(node.raw)&~0777u)|acl.mode(value.p));
         }
+        U32 inlineStart;
+        EXT_TRY(body(inlineStart));
         Buffer<> image(v,v.bs);
         if (!image) return oom;
         U32 at=32,tail=v.bs,combined=0;
@@ -219,6 +285,7 @@ public:
             EXT_TRY(node.account(v,true));
             put32(tx.sb+92,u32(tx.sb+92)|extAttr);
         } else EXT_TRY(drop());
+        if (inlineStart) memset(node.raw+inlineStart,0,v.inodeBytes-inlineStart);
         node.touch(v,false);
         return ok;
     }
@@ -240,7 +307,7 @@ public:
         return ok;
     }
     int inherit(Inode &parent) {
-        if (!parent.ea() || node.type==link) return ok;
+        if (node.type==link) return ok;
         Value val{};
         int rc=Attributes(tx,parent).find(defaultKey,val);
         if (rc==absent) return ok;

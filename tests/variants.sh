@@ -23,7 +23,14 @@ for block in 1024 2048 4096; do
         printf native > payload
         debugfs -w -R 'write payload /seed' native.img
         e2fsck -fn native.img
-        "$testbin" native native.img
+        if [[ $inode == 256 ]]; then
+            debugfs -w -R 'ea_set /seed user.inline before' native.img
+            "$testbin" inline native.img
+            debugfs -R 'ea_get /seed user.second' native.img 2>/dev/null | grep -q after
+            debugfs -R 'ea_get /seed user.inline' native.img 2>/dev/null | grep -q before
+        else
+            "$testbin" native native.img
+        fi
         e2fsck -fn native.img
         test "$(debugfs -R 'cat /seed' native.img 2>/dev/null)" = driver
         test "$(debugfs -R 'cat /second' native.img 2>/dev/null)" = branch

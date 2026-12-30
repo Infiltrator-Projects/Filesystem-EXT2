@@ -56,7 +56,18 @@ static void external(const char *path,int guest) {
     ready(path,512,0);
     OK(core->mount(&host,&v,&info));
     clean();
-    if(guest) {
+    if(guest==2) {
+        char value[32]; uint32_t len;
+        OK(meta->get_xattr(v,"/seed","user.inline",value,sizeof(value),&len));
+        REQUIRE(len==6 && !memcmp(value,"before",6));
+        OK(meta->set_xattr(v,"/seed","user.second","after",5,1));
+        reopen();
+        OK(meta->get_xattr(v,"/seed","user.inline",value,sizeof(value),&len));
+        REQUIRE(len==6 && !memcmp(value,"before",6));
+        OK(meta->get_xattr(v,"/seed","user.second",value,sizeof(value),&len));
+        REQUIRE(len==5 && !memcmp(value,"after",5));
+    }
+    if(guest==1) {
         read_back("/guest/alias",0,"linux-2.6.32\n",13);
         read_back("/soft",0,"linux-2.6.32\n",13);
         OK(core->write(v,"/guest/alias",0,"CXX20",5));
@@ -71,7 +82,7 @@ static void external(const char *path,int guest) {
     OK(meta->symlink(v,"/shortcut","second"));
     reopen();
     read_back("/shortcut",0,"branch",6);
-    if(guest) read_back("/soft",0,"CXX20-2.6.32\n",13);
+    if(guest==1) read_back("/soft",0,"CXX20-2.6.32\n",13);
     else read_back("/seed",0,"driver",6);
     finish();
     printf("EXTERNAL_PASS %s block=%u\n",path,info.block_bytes);
@@ -204,7 +215,7 @@ int main(int argc,char **argv) {
     meta=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_METADATA);
     handles=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_HANDLES);
     maps=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_DEFRAG);
-    if(argc==3) external(argv[2],!strcmp(argv[1],"guest"));
+    if(argc==3) external(argv[2],!strcmp(argv[1],"inline") ? 2 : !strcmp(argv[1],"guest"));
     else if(argc==6) variant(argv[1],atoi(argv[2]),atoi(argv[3]),atoi(argv[4]),atoi(argv[5]));
     else return 1;
     return 0;

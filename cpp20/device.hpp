@@ -147,7 +147,7 @@ struct Geometry {
         reservedGdt=(compat&resizeInode) ? u16(s+206) : 0;
         firstMeta=(incompat&metaBg) ? u32(s+260) : 0;
         if (first!=(bs==1024) || blocks<=first || offset(blocks)>capacity ||
-            !bpg || bpg>bs*8 || !ipg || ipg>bs*8 || firstInode<11 ||
+            !bpg || bpg>bs*8 || !ipg || ipg>bs*8 || firstInode<11 || (inodes>=11 && firstInode>ipg) ||
             !power2(inodeBytes) || inodeBytes<128 || inodeBytes>bs ||
             ipg%(bs/inodeBytes) || inodes<2 || u32(s+8)>blocks ||
             u32(s+12)>blocks || u32(s+16)>inodes) return corrupt;

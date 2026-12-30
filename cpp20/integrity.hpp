@@ -41,9 +41,9 @@ class Audit {
     }
     int inspect(Inode &n,bool bad=false) {
         U32 count=0;
+        U32 expected;
+        EXT_TRY(Attributes(tx,n).inspect(expected));
         if (n.ea()) {
-            U32 expected;
-            EXT_TRY(Attributes(tx,n).inspect(expected));
             U32 i=0;
             while (i<unique && attrs[i].block!=n.ea()) ++i;
             if (i==unique) {
@@ -74,6 +74,15 @@ class Audit {
         EXT_TRY(bad.load(tx,1,true));
         bad.type=file;
         if (bad.sectors()) EXT_TRY(inspect(bad,true));
+        // Do not reclaim data attached to a reserved inode with semantics
+        // this volume has not negotiated (boot loader, journal, etc.).
+        for (U32 k=3;k<v.firstInode;++k) {
+            if (k==7 && (v.compat&resizeInode)) continue;
+            Inode reservedNode;
+            EXT_TRY(reservedNode.load(tx,k,true));
+            if (reservedNode.sectors() || reservedNode.ea()) return unsupported;
+            for (U32 i=0;i<15;++i) if (u32(reservedNode.raw+40+4*i)) return unsupported;
+        }
         if (v.compat&resizeInode) {
             // The resize inode holds a double-indirect root. Its children
             // are reserved descriptor blocks already included in prefix().
