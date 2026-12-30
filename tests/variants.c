@@ -1,0 +1,212 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "media.h"
+#include "../include/ext2_format.h"
+#include <sys/stat.h>
+#include <inttypes.h>
+
+#define REQUIRE(e) do { if (!(e)) { fprintf(stderr,"line %d %s\n",__LINE__,#e); exit(2); } } while(0)
+#define OK(e) do { int rc_=(e); if (rc_) {fprintf(stderr,"line %d %s returned %d\n",__LINE__,#e,rc_); exit(2);} } while(0)
+static const IfsFsCoreOpsV2 *core;
+static const IfsFsVolumeOpsV2 *vol;
+static const IfsFsMetadataOpsV2 *meta;
+static const IfsFsHandlesV2 *handles;
+static const IfsFsDefragOpsV2 *maps;
+static void *v;
+static IfsFsVolumeInfoV2 info={.structure_bytes=sizeof(info)};
+static Media media;
+static IfsFsHostRuntimeV2 host;
+static void clean(void) {
+    uint64_t errors=UINT64_MAX;
+    OK(vol->scrub(v,0,&errors));
+    REQUIRE(!errors);
+}
+static void read_back(const char *path,uint64_t pos,const char *data,unsigned len) {
+    char buf[128];
+    REQUIRE(len<=sizeof(buf));
+    OK(core->read(v,path,pos,buf,len));
+    REQUIRE(!memcmp(data,buf,len));
+}
+static void reopen(void) {
+    clean();
+    OK(core->unmount(v));
+    OK(core->mount(&host,&v,&info));
+    clean();
+}
+static void ready(const char *path,unsigned sector,int fresh) {
+    media=(Media){.sector=sector};
+    media.fd=open(path,O_RDWR|(fresh ? O_CREAT|O_EXCL : 0),0600);
+    REQUIRE(media.fd>=0);
+    if(fresh) REQUIRE(!ftruncate(media.fd,36ull<<20));
+    struct stat s;
+    REQUIRE(!fstat(media.fd,&s) && S_ISREG(s.st_mode));
+    media.bytes=s.st_size;
+    host=(IfsFsHostRuntimeV2){
+        .abi_version=IFS_FS_HOST_ABI_V2,.structure_bytes=sizeof(host),
+        .capabilities=IFS_FS_HOST_EXCLUSIVE|IFS_FS_HOST_DURABLE,.volume_bytes=media.bytes,
+        .logical_sector_bytes=sector,.physical_sector_bytes=sector,.maximum_transfer_bytes=sector,
+        .context=&media,.read_at=read_at,.write_at=write_at,.flush=flush,
+        .allocate=allocate,.release=release,.random_bytes=entropy};
+}
+static void finish(void) {
+    clean();
+    OK(core->unmount(v));
+    REQUIRE(!close(media.fd));
+}
+static void external(const char *path,int guest) {
+    ready(path,512,0);
+    OK(core->mount(&host,&v,&info));
+    clean();
+    if(guest) {
+        read_back("/guest/alias",0,"linux-2.6.32\n",13);
+        read_back("/soft",0,"linux-2.6.32\n",13);
+        OK(core->write(v,"/guest/alias",0,"CXX20",5));
+        read_back("/original",0,"CXX20-2.6.32\n",13);
+    } else {
+        read_back("/seed",0,"native",6);
+        OK(core->write(v,"/seed",0,"driver",6));
+    }
+    OK(core->create(v,"/return",IFS_FS_ENTRY_FILE));
+    OK(core->write(v,"/return",0,"branch",6));
+    OK(meta->hardlink(v,"/return","/second"));
+    OK(meta->symlink(v,"/shortcut","second"));
+    reopen();
+    read_back("/shortcut",0,"branch",6);
+    if(guest) read_back("/soft",0,"CXX20-2.6.32\n",13);
+    else read_back("/seed",0,"driver",6);
+    finish();
+    printf("EXTERNAL_PASS %s block=%u\n",path,info.block_bytes);
+}
+static void sparse(unsigned block,unsigned large) {
+    uint64_t n=block/4,tri=12+n+n*n;
+    uint64_t index[]={0,11,12,11+n,12+n,tri-1,tri};
+    OK(core->create(v,"/sparse",IFS_FS_ENTRY_FILE));
+    for(unsigned i=0;i<7;++i) {
+        if(!large && index[i]*block>=INT32_MAX) break;
+        OK(core->write(v,"/sparse",index[i]*block+5,"mark",4));
+    }
+    reopen();
+    for(unsigned i=0;i<7;++i) {
+        if(!large && index[i]*block>=INT32_MAX) break;
+        read_back("/sparse",index[i]*block,"\0\0\0\0\0mark",9);
+    }
+    read_back("/sparse",block*7,"\0\0\0\0",4);
+    IfsFsExtentV2 page[3];
+    uint64_t logical=0,ord=0;
+    unsigned holes=0;
+    for(;;) {
+        uint32_t count=0;
+        int rc=maps->map(v,"/sparse",ord,page,3,&count);
+        if(rc==IFS_FS_END) break;
+        REQUIRE(!rc && count && count<=3 && ord<32);
+        for(unsigned i=0;i<count;++i) {
+            REQUIRE(page[i].logical_offset==logical && page[i].length);
+            logical+=page[i].length;
+            if(page[i].flags&IFS_FS_EXTENT_HOLE) ++holes;
+        }
+        ord+=count;
+    }
+    REQUIRE(holes && logical==((large || tri*block<INT32_MAX)?tri:12+n)*block+9);
+    OK(core->truncate(v,"/sparse",6));
+    OK(core->truncate(v,"/sparse",block*20));
+    read_back("/sparse",5,"m\0\0\0",4);
+    clean();
+    if(large) OK(core->write(v,"/sparse",tri*block+5,"mark",4));
+}
+static void permissions(void) {
+    /* EXT2 version 1 on-disk ACL, owner, named user, group, mask and other. */
+    const uint8_t acl[]={1,0,0,0,1,0,7,0,2,0,4,0,42,0,0,0,4,0,5,0,16,0,5,0,32,0,0,0};
+    OK(meta->set_xattr(v,"/dir","system.posix_acl_default",acl,sizeof(acl),1));
+    OK(core->create(v,"/dir/child",IFS_FS_ENTRY_DIRECTORY));
+    OK(core->create(v,"/dir/child/item",IFS_FS_ENTRY_FILE));
+    char buf[128];
+    uint32_t len=0;
+    OK(meta->get_acl(v,"/dir/child/item",buf,sizeof(buf),&len));
+    REQUIRE(len==sizeof(acl));
+    OK(meta->set_xattr(v,"/dir/child/item","user.key","value",5,1));
+    REQUIRE(meta->set_xattr(v,"/dir/child/item","user.key","bad",3,1)==IFS_FS_EXISTS);
+    OK(meta->set_xattr(v,"/dir/child/item","user.key","new",3,2));
+    IfsFsMetadataV2 m={.structure_bytes=sizeof(m),.mask=IFS_FS_METADATA_MODE|
+        IFS_FS_METADATA_OWNER|IFS_FS_METADATA_GROUP|IFS_FS_METADATA_ACCESSED|
+        IFS_FS_METADATA_MODIFIED|IFS_FS_METADATA_CHANGED,.mode=0640,.owner=123456,.group=234567,
+        .accessed_ns=125000000000ll,.modified_ns=456000000000ll,.changed_ns=789000000000ll};
+    OK(meta->set(v,"/dir/child/item",&m));
+    OK(meta->set_xattr(v,"/soft","security.test","abc",3,0));
+    reopen();
+    IfsFsMetadataV2 out={.structure_bytes=sizeof(out)};
+    OK(meta->get(v,"/dir/child/item",&out));
+    REQUIRE((out.mode&0777)==0640 && out.owner==m.owner && out.group==m.group &&
+        out.accessed_ns==m.accessed_ns && out.modified_ns==m.modified_ns && out.changed_ns==m.changed_ns);
+    OK(meta->get_xattr(v,"/dir/child/item","user.key",buf,sizeof(buf),&len));
+    REQUIRE(len==3 && !memcmp(buf,"new",3));
+    OK(meta->get_acl(v,"/dir/child/item",buf,sizeof(buf),&len));
+    REQUIRE(len==sizeof(acl) && buf[6]==6 && buf[22]==4);
+    OK(meta->readlink(v,"/soft",buf,sizeof(buf),&len));
+    REQUIRE(len==6 && !memcmp(buf,"target",6));
+}
+static void variant(const char *path,unsigned rev,unsigned block,unsigned inode,unsigned sparse_super) {
+    ready(path,block>=4096 ? 4096 : 512,1);
+    IfsExt2FormatOptions opts={rev,block,inode,1024,sparse_super,rev,rev,rev};
+    host.options_data=&opts;
+    host.options_bytes=sizeof(opts);
+    host.options_format_id="ext2";
+    OK(vol->format(&host,rev?2:0,rev?"TEST":NULL,0));
+    OK(core->mount(&host,&v,&info));
+    REQUIRE(info.block_bytes==block);
+    clean();
+    OK(vol->resize(v,15ull<<20,0));
+    reopen();
+    REQUIRE(info.total_bytes==(15ull<<20));
+    OK(vol->resize(v,media.bytes,0));
+    reopen();
+    REQUIRE(info.total_bytes==media.bytes);
+    OK(core->create(v,"/dir",IFS_FS_ENTRY_DIRECTORY));
+    OK(core->create(v,"/other",IFS_FS_ENTRY_DIRECTORY));
+    OK(core->create(v,"/other/sub",IFS_FS_ENTRY_DIRECTORY));
+    OK(core->rename(v,"/other/sub","/dir/sub"));
+    REQUIRE(core->rename(v,"/dir","/dir/sub/descendant")!=IFS_FS_OK);
+    OK(core->remove(v,"/dir/sub"));
+    void *f=NULL;
+    uint32_t count=0;
+    OK(handles->open(v,"/target",IFS_FS_OPEN_READ|IFS_FS_OPEN_WRITE|IFS_FS_OPEN_CREATE,&f));
+    OK(handles->pwrite(v,f,0,"data",4,&count));
+    REQUIRE(count==4);
+    OK(meta->hardlink(v,"/target","/other/alias"));
+    OK(meta->symlink(v,"/soft","target"));
+    OK(handles->close(v,f));
+    if(rev) permissions();
+    OK(core->remove(v,"/target"));
+    OK(core->rename(v,"/other/alias","/target"));
+    read_back("/soft",0,"data",4);
+    OK(core->create(v,"/fifo",IFS_FS_ENTRY_FIFO));
+    OK(core->create(v,"/socket",IFS_FS_ENTRY_SOCKET));
+    for(unsigned t=IFS_FS_ENTRY_CHAR_DEVICE;t<=IFS_FS_ENTRY_BLOCK_DEVICE;++t) {
+        const char *name=t==IFS_FS_ENTRY_CHAR_DEVICE?"/ch":"/blk";
+        IfsFsDeviceNumberV2 dev={t==IFS_FS_ENTRY_CHAR_DEVICE?1u:4095u,t==IFS_FS_ENTRY_CHAR_DEVICE?3u:1048575u},got;
+        OK(core->create(v,name,t));
+        OK(meta->set_xattr(v,name,IFS_FS_DEVICE_PROPERTY,&dev,sizeof(dev),0));
+        OK(meta->get_xattr(v,name,IFS_FS_DEVICE_PROPERTY,&got,sizeof(got),&count));
+        REQUIRE(count==sizeof(dev) && !memcmp(&dev,&got,sizeof(dev)));
+    }
+    char longname[258];
+    memset(longname,'Q',sizeof(longname));
+    longname[0]='/';longname[256]=0;
+    OK(core->create(v,longname,IFS_FS_ENTRY_FILE));
+    longname[256]='Q';longname[257]=0;
+    REQUIRE(core->create(v,longname,IFS_FS_ENTRY_FILE)!=IFS_FS_OK);
+    sparse(block,rev);
+    finish();
+    printf("VARIANT_PASS revision=%u block=%u inode=%u sparse=%u\n",rev,block,inode,sparse_super);
+}
+int main(int argc,char **argv) {
+    const IfsFsModuleApiV2 *api=infiltrator_filesystem_api_v2();
+    core=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_CORE);
+    vol=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_VOLUME);
+    meta=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_METADATA);
+    handles=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_HANDLES);
+    maps=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_DEFRAG);
+    if(argc==3) external(argv[2],!strcmp(argv[1],"guest"));
+    else if(argc==6) variant(argv[1],atoi(argv[2]),atoi(argv[3]),atoi(argv[4]),atoi(argv[5]));
+    else return 1;
+    return 0;
+}
+

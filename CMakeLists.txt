@@ -88,8 +88,16 @@ endif()
   target_link_libraries(ext2-native-format-test PRIVATE ext-ext2-driver InfiltratrCommon::Common)
   target_compile_options(ext2-native-format-test PRIVATE -Wall -Wextra -Wpedantic -Werror)
   add_test(NAME ext2-native-format COMMAND ext2-native-format-test)
+  foreach(tool IN ITEMS compare variants)
+    add_executable(ext2-${tool} tests/${tool}.c)
+    target_link_libraries(ext2-${tool} PRIVATE ext-ext2-driver InfiltratrCommon::Common)
+    target_compile_options(ext2-${tool} PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  endforeach()
+  add_test(NAME ext2-failure-comparison COMMAND ext2-compare)
   find_program(EXT2_E2FSCK NAMES e2fsck)
   if(EXT2_E2FSCK)
+    add_test(NAME ext2-variant-exchange
+      COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/variants.sh" "$<TARGET_FILE:ext2-variants>")
     add_test(NAME ext2-native-format-independent-oracle
       COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/ext2_format_oracle.sh"
               "$<TARGET_FILE:ext2-native-format-test>" "${EXT2_E2FSCK}")
