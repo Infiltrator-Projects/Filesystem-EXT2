@@ -17,12 +17,19 @@ jobs:
         run: |
           set -euo pipefail
           sudo install -d -m 1777 /Temporary
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential binutils cmake git pkg-config libssl-dev libsqlite3-dev dpkg-dev e2fsprogs
+          packages=(build-essential binutils cmake git pkg-config libssl-dev libsqlite3-dev dpkg-dev e2fsprogs)
+          if ! dpkg-query -W -f='${Status}\n' "${packages[@]}" | grep -cx 'install ok installed' | grep -qx "${#packages[@]}"; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends "${packages[@]}"
+          fi
       - name: Verify native temporary directory
         shell: bash
         run: test -d /Temporary && test ! -L /Temporary && test -w /Temporary
       - uses: actions/checkout@v4
+      - name: Verify EXT2 provider and release checksums
+        run: |
+          sha256sum --strict --check docs/PROVIDER.sha256
+          sha256sum --strict --check docs/RELEASE.sha256
       - name: Build tools and pinned Common dependencies
         run: |
           for p in build-essential binutils cmake git pkg-config libssl-dev libsqlite3-dev dpkg-dev e2fsprogs; do
@@ -43,6 +50,7 @@ jobs:
           if grep -aF '__IFS_SOURCE_PAYLOAD_BELOW__' "$bootstrap"; then exit 1; fi
           grep -F "$GITHUB_SHA" "$bootstrap"
           bash standalone/check-package.sh dist/*.deb --profile portable
+          test "$(dpkg-deb -f dist/*.deb Version)" = "$(tr -d '\r\n' < VERSION)"
           python3 standalone/check-documentation-upgrade.py dist/*.deb
           test "$(find dist -name '*.deb' | wc -l)" = 1
           test "$(find dist -name '*.run' | wc -l)" = 1
@@ -163,7 +171,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "Common V2-only EXT2 filesystem $version" \
-              --notes "Common V2-only EXT2.so hosted module and freestanding reader, portable DEB and CPU-native source RUN, with independently qualified packaging. BOOT/OVMF integration has not been tested. No filesystem-specific Linux kernel driver is delivered."
+              --notes "Freestanding C++20 EXT2.so for Common V2. Includes a portable amd64 DEB and a source-pinned native RUN installer. The rewrite was tested with Linux 2.6.32, current Linux, BOOT and e2fsck. See docs/CXX20-QUALIFICATION.md for coverage and limits."
           fi
           remote="$RUNNER_TEMP/EXT2-release-check"
           mkdir -p "$remote"

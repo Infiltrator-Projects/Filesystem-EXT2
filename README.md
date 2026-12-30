@@ -23,7 +23,7 @@ Superblock and group descriptors locate inode and block allocation bitmaps and i
 
 ## 3. Common V2 implementation and capabilities
 
-This branch builds one freestanding C++20 implementation of `EXT2.so`. It exports the existing `infiltrator_filesystem_api_v2` C entry point. The Common V2 host supplies bounded sector I/O, memory, durability and optional services. The existing C implementation and platform adapters remain available for comparison and fixture tests. The installed driver does not link them.
+The production target builds one freestanding C++20 implementation of `EXT2.so`. It exports the existing `infiltrator_filesystem_api_v2` C entry point. The Common V2 host supplies bounded sector I/O, memory, durability and optional services. The existing C implementation and platform adapters remain available for comparison and fixture tests. The installed driver does not link them.
 
 The provider implements core operations, file and directory handles, POSIX metadata, hard and symbolic links, special inodes, extended attributes, ACLs, format profiles, volume maintenance, physical allocation queries and relocation. Format variant 2 keeps the existing 4 KiB Linux revision 1 default. Variant 0 selects 1 KiB revision 0. The [format options](include/ext2_format.h) select other native geometries. See the [implementation and test record](docs/CXX20-QUALIFICATION.md) for the tested combinations and limits.
 
@@ -39,7 +39,7 @@ The target installation is `/System/Filesystems/EXT2.so` and `/System/Resources/
 
 ## 6. Qualification and limitations
 
-[Branch qualification runs](https://github.com/Infiltrator-Projects/Filesystem-EXT2/actions/workflows/ext2-cxx20.yml?query=branch%3Arewrite%2Fext2-cxx20) cover the original Linux 2.6.32 guest, current Linux and BOOT, independent filesystem tools, fault injection, a pinned baseline and hosted sanitizers. The [qualification record](docs/CXX20-QUALIFICATION.md) explains what the results establish. Use disposable images for destructive tests. This development branch does not publish a release.
+[Branch qualification runs](https://github.com/Infiltrator-Projects/Filesystem-EXT2/actions/workflows/ext2-cxx20.yml?query=branch%3Arewrite%2Fext2-cxx20) cover the original Linux 2.6.32 guest, current Linux and BOOT, independent filesystem tools, fault injection, a pinned baseline and hosted sanitizers. The [qualification record](docs/CXX20-QUALIFICATION.md) explains what the results establish. Use disposable images for destructive tests. The [rewrite qualification run](https://github.com/Infiltrator-Projects/Filesystem-EXT2/actions/runs/52683788297) tested the C++20 source before promotion. The release build checks both [provider hashes](docs/PROVIDER.sha256) and [release inputs](docs/RELEASE.sha256) before packaging.
 
 ## 7. Technical references and provenance
 
