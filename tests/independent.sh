@@ -23,6 +23,24 @@ exchange(){
     test "$(inspect returned 'cat /seed')" = driver
     test "$(inspect returned 'cat /receipt')" = return
 }
+if [[ ${3:-} == wide-defaults ]]; then
+    failures=0
+    for b in 8192 16384 32768 65536; do
+        for spec in '0 128 0' '1 128 0' '1 256 1'; do
+            read -r rev size sparse <<< "$spec"
+            image create fresh "$rev" "$b" "$size" "$sparse"
+            echo "DEFAULT $b $spec blocks/group=$(od -An -tu4 -j1056 -N4 fresh)"
+            if ! e2fsck -fn fresh > check.log 2>&1; then
+                head -3 check.log
+                failures=$((failures+1))
+            fi
+            rm fresh
+        done
+    done
+    echo "FAILURES $failures / 12"
+    test "$failures" = 0
+    exit 0
+fi
 printf native > input
 for log in 0 1 2; do
     b=$((1024<<log))
@@ -52,7 +70,9 @@ for b in 1024 2048 4096 8192 16384 32768 65536; do
     for spec in '0 128 0' '1 128 0' '1 256 1'; do
         read -r rev size sparse <<< "$spec"
         echo "WRITE $b $spec"
-        image create fresh "$rev" "$b" "$size" "$sparse"
+        extra=()
+        if [[ $b -gt 4096 ]]; then extra=(bounded); fi
+        image create fresh "$rev" "$b" "$size" "$sparse" "${extra[@]}"
         verify fresh
         test "$(inspect fresh 'cat /alias')" = native
         inspect fresh 'dump /gap copy'

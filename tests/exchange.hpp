@@ -17,12 +17,13 @@ inline int exchange(int argc,char **argv){
     if(op=="create"){
         NEED(argc==9 || argc==10);
         U block=std::stoul(argv[6]);auto opt=profile(std::stoul(argv[5]),block,std::stoul(argv[7]),std::stoul(argv[8]));
-        if(argc==10){
+        if(argc==10 && string(argv[9])=="bounded")opt.blocks_per_group=8192;
+        else if(argc==10){
             opt.blocks_per_group=1024;opt.format.inodes_per_group=128;
             if(string(argv[9])=="reserve")opt.reserved_gdt_blocks=8;
             else {NEED(string(argv[9])=="meta");opt.meta_bg=1;}
         }
-        Disk d(Image(argc==10?24*MiB:32*MiB));d.options(opt);d.format();d.open();
+        Disk d(Image(opt.blocks_per_group==1024?24*MiB:32*MiB));d.options(opt);d.format();d.open();
         d.create("/seed");d.write("/seed",0,"native");d.create("/gap");
         d.write("/gap",12*block+17,"beyond");
         OK(mod->meta->hardlink(d.v,"/seed","/alias"));

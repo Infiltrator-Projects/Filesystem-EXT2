@@ -15,6 +15,14 @@ jobs:
           persist-credentials: false
       - name: Exercise every case including native Linux parity
         run: make -j2 test
+  wide-defaults:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: make -j2 wide-defaults
   interchange:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

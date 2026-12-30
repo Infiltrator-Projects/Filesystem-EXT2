@@ -2,7 +2,7 @@
 OUT ?= build
 DRIVER := $(OUT)/EXT2.so
 SUITE := $(OUT)/ext2-spec
-.PHONY: all test check linux exchange reference install clean
+.PHONY: all test check linux exchange wide-defaults reference install clean
 all: $(DRIVER)
 $(OUT):
 	mkdir -p "$@"
@@ -18,6 +18,8 @@ linux: $(DRIVER) $(SUITE)
 	bash tests/linux/qemu.sh "$(SUITE)" "$(DRIVER)"
 exchange: $(DRIVER) $(SUITE)
 	bash tests/independent.sh "$(SUITE)" "$(DRIVER)"
+wide-defaults: $(DRIVER) $(SUITE)
+	bash tests/independent.sh "$(SUITE)" "$(DRIVER)" wide-defaults
 reference:
 	sha256sum --quiet --strict -c reference/SOURCES.sha256
 	sha256sum --quiet --strict -c docs/PROVIDER.sha256

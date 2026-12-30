@@ -47,6 +47,8 @@ if(BUILD_TESTING)
   endforeach()
   find_program(EXT2_E2FSCK e2fsck)
   if(EXT2_E2FSCK)
+    add_test(NAME ext2-wide-defaults COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/independent.sh"
+             "$<TARGET_FILE:ext2-spec>" "$<TARGET_FILE:ext-ext2-driver>" wide-defaults)
     add_test(NAME ext2-interchange COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/independent.sh"
              "$<TARGET_FILE:ext2-spec>" "$<TARGET_FILE:ext-ext2-driver>")
   endif()
