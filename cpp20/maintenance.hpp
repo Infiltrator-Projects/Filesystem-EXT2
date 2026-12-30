@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "integrity.hpp"
-#include "format.hpp"
+#include "resize.hpp"
 #include "../module/fs_digest.h"
 
 namespace ext2 {
@@ -256,93 +256,4 @@ inline int verifyMoves(Volume &v) {
 }
 
 
-// Keep existing group boundaries and inode numbers. Changes that need to
-// relocate an existing group descriptor table require an offline resizer.
-inline int resizeVolume(Volume &v,U64 bytes,U32 flags) {
-    EXT_TRY(preflight(v));
-    if (flags || v.reservedGdt || (v.incompat&metaBg)) return unsupported;
-    if (v.handles) return busy;
-    if (bytes%v.bs || bytes>v.host.volume_bytes || bytes/v.bs>UINT32_MAX ||
-        bytes/v.bs<=v.first || bytes/v.bs<u32(v.super+8)) return invalid;
-    Geometry next=v;
-    next.blocks=bytes/v.bs;
-    if (next.blocks==v.blocks) return ok;
-    next.groups=ceilDiv(next.blocks-next.first,next.bpg);
-    if (ceilDiv(next.groups,next.bs/32)!=next.descriptors ||
-        next.groups>UINT32_MAX/next.ipg) return unsupported;
-    next.inodes=next.groups*next.ipg;
-    Volume work(v.host);
-    static_cast<Geometry &>(work)=next.blocks>v.blocks ? next : static_cast<Geometry &>(v);
-    memcpy(work.super,v.super,1024);
-    Mutation tx(work);
-    U64 free=0,unused=0;
-    for (U32 i=0;i<work.groups;++i) {
-        Page *page;
-        EXT_TRY(tx.page(v.descriptorBlock(i),page));
-        Byte *d=page->bytes()+i%(v.bs/32)*32;
-        if (i>=next.groups) {
-            if (u16(d+14)!=v.ipg || u16(d+12)!=v.span(i)-v.prefix(i)-2-v.tableBlocks)
-                return busy;
-            memset(d,0,32);
-            page->kind=Kind::summary;
-            continue;
-        }
-        U32 span=next.span(i);
-        if (span<=v.prefix(i)+v.tableBlocks+2) return full;
-        if (i>=v.groups) {
-            groupDescriptor(next,i,d);
-            Page *p;
-            EXT_TRY(tx.page(u32(d),p));
-            makeMap(p->bytes(),v.bs,span-u16(d+12),span);
-            p->kind=Kind::payload;
-            EXT_TRY(tx.page(u32(d+4),p));
-            makeMap(p->bytes(),v.bs,0,v.ipg);
-            p->kind=Kind::payload;
-            for (U32 k=0;k<v.tableBlocks;++k) {
-                EXT_TRY(tx.page(u32(d+8)+k,p));
-                memset(p->bytes(),0,v.bs);
-                p->kind=Kind::payload;
-            }
-            page->kind=Kind::summary;
-        } else if (span!=v.span(i)) {
-            Page *bm;
-            EXT_TRY(tx.page(u32(d),bm));
-            for (U32 j=span;j<v.span(i);++j) {
-                if (bit(bm->bytes(),j)) return busy;
-                assignBit(bm->bytes(),j);
-            }
-            for (U32 j=v.span(i);j<span;++j) assignBit(bm->bytes(),j,false);
-            bm->kind=Kind::bitmap;
-            put16(d+12,u16(d+12)+span-v.span(i));
-            page->kind=Kind::summary;
-        }
-        free+=u16(d+12);
-        unused+=u16(d+14);
-    }
-    put32(tx.sb,next.inodes); put32(tx.sb+4,next.blocks);
-    put32(tx.sb+12,free); put32(tx.sb+16,unused);
-    for (U32 g=1;g<next.groups;++g) if (next.hasSuper(g)) {
-        Page *p;
-        EXT_TRY(tx.page(next.start(g),p));
-        memcpy(p->bytes(),tx.sb,1024);
-        if (v.revision) put16(p->bytes()+90,g);
-        p->kind=Kind::summary;
-        for (U32 k=0;k<v.descriptors;++k) {
-            Page *source;
-            EXT_TRY(tx.page(v.first+1+k,source));
-            EXT_TRY(tx.page(next.start(g)+1+k,p));
-            memcpy(p->bytes(),source->bytes(),v.bs);
-            p->kind=Kind::summary;
-        }
-    }
-    int rc=tx.commit();
-    if (rc) { v.poisoned=work.poisoned; return rc; }
-    static_cast<Geometry &>(v)=next;
-    memcpy(v.super,work.super,1024);
-    ++v.epoch;
-    v.checked=false;
-    v.hint=0;
-    return ok;
-}
 } // namespace ext2
-

@@ -155,6 +155,7 @@ struct Geometry {
         tableBlocks=ipg/(bs/inodeBytes);
         if (U64(groups)*ipg!=inodes || firstMeta>descriptors ||
             tableBlocks+2+prefix(0)>bpg || (reservedGdt && (incompat&metaBg))) return corrupt;
+        if (reservedGdt>bs/4 || ((compat&resizeInode) && (incompat&metaBg))) return corrupt;
         if (writing && (bpg>65536 || ipg>65535)) return unsupported;
         return ok;
     }

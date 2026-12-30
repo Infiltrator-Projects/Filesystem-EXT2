@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
-#include "directory.hpp"
+#include "layout.hpp"
 #include "../include/ext2_format.h"
 namespace ext2 {
 constexpr U64 minimum=16ull<<20, maximum=U64(UINT32_MAX)*4096;
 constexpr IfsExt2FormatOptions standard{1,4096,256,1024,0,1,1,1};
 constexpr IfsExt2FormatOptions original{0,1024,128,1024,0,0,0,0};
 
-inline int layout(Geometry &g,U64 bytes,const IfsExt2FormatOptions &o) {
+inline int layout(Geometry &g,U64 bytes,const IfsExt2FormatOptions &o,
+                  const IfsExt2LayoutOptions &extra={}) {
     if (!power2(o.block_bytes) || o.block_bytes<1024 || o.block_bytes>65536 ||
         !power2(o.inode_bytes) || o.inode_bytes<128 || o.inode_bytes>o.block_bytes ||
         o.inodes_per_group<16 || o.inodes_per_group%8 ||
@@ -16,6 +17,12 @@ inline int layout(Geometry &g,U64 bytes,const IfsExt2FormatOptions &o) {
     if ((o.revision|o.sparse_super|o.file_types|o.large_files|o.extended_attributes)>1 ||
         (!o.revision && (o.inode_bytes!=128 || o.sparse_super || o.file_types ||
                          o.large_files || o.extended_attributes))) return unsupported;
+    if (extra.meta_bg>1 || extra.directory_index>1 ||
+        (extra.blocks_per_group && (extra.blocks_per_group%8 ||
+         extra.blocks_per_group>least(8*o.block_bytes,65536))) ||
+        extra.reserved_gdt_blocks>o.block_bytes/4) return invalid;
+    if ((!o.revision && (extra.meta_bg || extra.reserved_gdt_blocks || extra.directory_index)) ||
+        (extra.reserved_gdt_blocks && (extra.meta_bg || !o.sparse_super))) return unsupported;
     g.bs=o.block_bytes;
     if (bytes%g.bs || bytes/g.bs>UINT32_MAX || bytes/g.bs<128) return unsupported;
     g.blocks=bytes/g.bs; g.first=g.bs==1024;
@@ -25,16 +32,25 @@ inline int layout(Geometry &g,U64 bytes,const IfsExt2FormatOptions &o) {
     g.compat=o.extended_attributes ? extAttr : 0;
     g.incompat=o.file_types ? fileType : 0;
     g.roCompat=(o.sparse_super ? sparseSuper : 0)|(o.large_files ? largeFile : 0);
+    g.reservedGdt=extra.reserved_gdt_blocks;
+    if (extra.meta_bg) g.incompat|=metaBg;
+    if (extra.directory_index) g.compat|=dirIndex;
+    if (g.reservedGdt) {
+        g.compat|=resizeInode;
+        if (g.bs>=4096) g.roCompat|=largeFile;
+    }
+    if (extra.reserved_blocks>g.blocks) return invalid;
     // Short final groups cannot hold a full inode table. Redistribute whole
     // bitmap bytes across groups instead of losing space at the partition end.
-    for (g.bpg=least(8*g.bs,65536);g.bpg>g.tableBlocks+4;g.bpg-=8) {
+    for (g.bpg=extra.blocks_per_group ? extra.blocks_per_group : least(8*g.bs,65536);g.bpg>g.tableBlocks+4;g.bpg-=8) {
         g.groups=ceilDiv(g.blocks-g.first,g.bpg);
         g.descriptors=ceilDiv(g.groups,g.bs/32);
         if (g.groups>UINT32_MAX/g.ipg || g.prefix(0)+g.tableBlocks+3>g.bpg)
             return unsupported;
         g.inodes=g.groups*g.ipg;
         U32 last=g.groups-1;
-        if (g.span(last)>g.prefix(last)+2+g.tableBlocks+(last==0)) return ok;
+        if (g.span(last)>g.prefix(last)+2+g.tableBlocks+(last==0)*(1+U32(g.reservedGdt!=0))) return ok;
+        if (extra.blocks_per_group) return full;
     }
     return unsupported;
 }
@@ -56,17 +72,19 @@ inline void makeMap(Byte *p,U32 bs,U32 used,U32 limit) {
 inline int format(Volume &v,U32 variant,const char *label,U32 flags) {
     if (v.readonly()) return denied;
     if ((variant && variant!=2) || flags) return unsupported;
-    IfsExt2FormatOptions opts=variant ? standard : original;
+    IfsExt2LayoutOptions request{};
+    auto &opts=request.format;
+    opts=variant ? standard : original;
     if (v.host.structure_bytes>=IFS_FS_HOST_V2_OPTIONS_BYTES && v.host.options_bytes) {
         const void *data; U32 bytes;
-        if (ifs_fs_host_options_v2(&v.host,"ext2",&data,&bytes) || bytes!=sizeof(opts))
-            return invalid;
-        memcpy(&opts,data,bytes);
+        if (ifs_fs_host_options_v2(&v.host,"ext2",&data,&bytes) ||
+            (bytes!=sizeof(opts) && bytes!=sizeof(request))) return invalid;
+        memcpy(&request,data,bytes);
     }
     U32 length=label ? strnlen(label,17) : 0;
     if (length>16) return invalid;
     if (!opts.revision && length) return unsupported;
-    EXT_TRY(layout(v,v.host.volume_bytes,opts));
+    EXT_TRY(layout(v,v.host.volume_bytes,opts,request));
     if (v.host.physical_sector_bytes>v.bs) return unsupported;
     Buffer<> scratch(v,v.bs),gdt(v,size_t(v.descriptors)*v.bs);
     if (!scratch || !gdt) return oom;
@@ -75,6 +93,11 @@ inline int format(Volume &v,U32 variant,const char *label,U32 flags) {
         EXT_TRY(ifs_fs_host_random_bytes_v2(&v.host,s+104,16));
         s[110]=(s[110]&15)|64; s[112]=(s[112]&63)|128;
         if (length) memcpy(s+120,label,length);
+        if (v.compat&dirIndex) {
+            EXT_TRY(ifs_fs_host_random_bytes_v2(&v.host,s+236,16));
+            s[252]=1; // Half MD4
+        }
+        put16(s+206,v.reservedGdt);
         put32(s+84,11); put16(s+88,v.inodeBytes);
         put32(s+92,v.compat); put32(s+96,v.incompat); put32(s+100,v.roCompat);
     }
@@ -85,6 +108,13 @@ inline int format(Volume &v,U32 variant,const char *label,U32 flags) {
         groupDescriptor(v,g,d);
         freeBlocks+=u16(d+12);
     }
+    if (v.reservedGdt) {
+        put16(gdt.get()+12,u16(gdt.get()+12)-1);
+        --freeBlocks;
+    }
+    if (request.reserved_blocks>freeBlocks) return full;
+    put32(s+8,request.reserved_blocks);
+    put16(s+80,request.reserved_uid); put16(s+82,request.reserved_gid);
     put32(s,v.inodes); put32(s+4,v.blocks);
     put32(s+12,freeBlocks); put32(s+16,v.inodes-10);
     put32(s+20,v.first); put32(s+24,log); put32(s+28,log);
@@ -116,11 +146,21 @@ inline int format(Volume &v,U32 variant,const char *label,U32 flags) {
             Record::write(v,buf+12,v.bs-12,2,directory,{"..",2});
             EXT_TRY(v.write(v.offset(root),buf,v.bs));
         }
-        if (v.hasSuper(g)) {
-            for (U32 i=0;i<v.descriptors;++i)
-                EXT_TRY(v.write(v.offset(v.start(g)+1+i),gdt.get()+size_t(i)*v.bs,v.bs));
+        if (g && v.hasSuper(g) && v.reservedGdt) {
+            memset(buf,0,v.bs);
+            for (U32 i=0;i<v.reservedGdt;++i)
+                EXT_TRY(v.write(v.offset(v.start(g)+1+v.descriptors+i),buf,v.bs));
         }
     }
+    auto store=[&](U32 n,const Byte *data) { return v.write(v.offset(n),data,v.bs); };
+    if (v.reservedGdt) {
+        U32 table=u32(gdt.get()+8);
+        memset(buf,0,v.bs);
+        put32(buf+8,now); put32(buf+12,now); put32(buf+16,now);
+        EXT_TRY(resizeTree(v,v,buf,table+v.tableBlocks+1,store));
+        EXT_TRY(v.write(v.offset(table)+6*v.inodeBytes,buf,v.inodeBytes));
+    }
+    EXT_TRY(writeDescriptors(v,gdt.get(),store));
     EXT_TRY(v.flush());
     for (U32 g=1;g<v.groups;++g) if (v.hasSuper(g)) {
         if (v.revision) put16(s+90,g);

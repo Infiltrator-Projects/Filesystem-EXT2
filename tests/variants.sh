@@ -40,6 +40,31 @@ for block in 1024 2048 4096; do
         rm native.img
     done
 done
+# Cross the 32-group descriptor boundary in both directions. Check the
+# resulting media before returning it to the provider for another resize.
+for layout in classic reserve meta; do
+    case "$layout" in
+        classic) features=sparse_super,^resize_inode ;;
+        reserve) features=sparse_super,resize_inode ;;
+        meta) features=sparse_super,^resize_inode,meta_bg ;;
+    esac
+    for origin in create linux; do
+        op=$origin
+        if [[ $origin == linux ]]; then
+            truncate -s 24M shape.img
+            mke2fs -q -F -t ext2 -b 1024 -I 128 -g 1024 -N 3072 -O "$features" shape.img
+            debugfs -w -R 'write payload /seed' shape.img
+            truncate -s 36M shape.img
+            op=grow
+        fi
+        for step in "$op" shrink grow; do
+            "$testbin" reshape shape.img "$layout" "$step"
+            e2fsck -fn shape.img
+            test "$(debugfs -R 'cat /seed' shape.img 2>/dev/null)" = native
+        done
+        rm shape.img
+    done
+done
 # Rebuild a native directory index with each legacy hash. At 1 KiB,
 # long names force an interior node once enough leaves have been created.
 mkdir tree

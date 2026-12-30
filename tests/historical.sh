@@ -59,6 +59,7 @@ if $b grep -q ext2return /proc/cmdline; then
         test "$($b cat /mnt/guestsoft)" = CXX20-2.6.32
         test "$($b cat /mnt/guest/alias)" = CXX20-2.6.32
         test "$($b cat /mnt/shortcut)" = branch
+        echo native > /mnt/guest/kernel
         echo verified > /mnt/confirmation
         $b sync
         $b umount /mnt
@@ -144,4 +145,8 @@ grep -q '^HISTORICAL_RETURN_PASS' guest.log
 for image in "${images[@]}"; do
     e2fsck -fn "$image"
     test "$(debugfs -R 'cat /confirmation' "$image" 2>/dev/null)" = verified
+    for name in kernel provider; do
+        debugfs -R "stat /guest/$name" "$image" 2>/dev/null | grep -E 'Flags: 0xc0$'
+    done
+    echo "HISTORICAL_INHERIT_PASS $image"
 done

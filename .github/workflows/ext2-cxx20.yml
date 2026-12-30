@@ -24,6 +24,12 @@ jobs:
             sudo apt-get -o Acquire::Retries=2 -o Acquire::https::Timeout=20 update -qq
             sudo apt-get install -y --no-install-recommends "${packages[@]}"
           fi
+      - name: Verify the packaged portable driver and exact dependency fields
+        run: |
+          bash standalone/release.sh release
+          dpkg-deb -f dist/*.deb
+          dpkg-deb -x dist/*.deb "$RUNNER_TEMP/ext2"
+          bash tests/check-single-driver.sh "$RUNNER_TEMP/ext2/System/Filesystems/EXT2.so"
       - name: Run existing regression tests including e2fsck
         run: make test
       - uses: actions/checkout@v4
@@ -55,7 +61,7 @@ jobs:
       - name: Run the same behavioural comparison against pinned main and this commit
         run: |
           mkdir -p .baseline/out
-          (cd .baseline && cc -std=gnu11 -O3 -DNDEBUG -D_GNU_SOURCE -fPIC -ffreestanding -fno-builtin \
+          (cd .baseline && cc -std=gnu11 -O3 -DNDEBUG -D_GNU_SOURCE -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -fPIC -ffreestanding -fno-builtin \
             -fno-stack-protector -fno-tree-loop-distribute-patterns -fvisibility=hidden -nostdlib -shared \
             -I../.exchange-common/include -Iinclude -Wl,-Bsymbolic,-z,defs -Wl,--version-script=module/v2-only.map \
             module/ext2_common.c module/standalone.c native/filesystems/ext2/core/{ext2_core,ext2_engine}.c \

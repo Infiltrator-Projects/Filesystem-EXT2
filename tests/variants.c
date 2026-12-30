@@ -68,6 +68,12 @@ static void external(const char *path,int guest) {
         REQUIRE(len==5 && !memcmp(value,"after",5));
     }
     if(guest==1) {
+        // Linux creates a sibling during the return boot. Compare the
+        // flags of both children directly on disk after unmount.
+        IfsFsMetadataV2 attr={.structure_bytes=sizeof(attr),
+            .mask=IFS_FS_METADATA_ATTRIBUTES,.attributes=0xc0};
+        OK(meta->set(v,"/guest",&attr));
+        OK(core->create(v,"/guest/provider",IFS_FS_ENTRY_FILE));
         read_back("/guest/alias",0,"linux-2.6.32\n",13);
         read_back("/guestsoft",0,"linux-2.6.32\n",13);
         OK(core->write(v,"/guest/alias",0,"CXX20",5));
@@ -369,6 +375,68 @@ static void variant(const char *path,unsigned rev,unsigned block,unsigned inode,
     finish();
     printf("VARIANT_PASS revision=%u block=%u inode=%u sparse=%u\n",rev,block,inode,sparse_super);
 }
+static void reshape(const char *path,const char *layout,const char *operation) {
+    const uint64_t small=24ull<<20,large=36ull<<20;
+    int fresh=!strcmp(operation,"create");
+    ready(path,512,fresh);
+    IfsExt2LayoutOptions opts={.format={1,1024,128,128,1,1,1,1},
+        .blocks_per_group=1024,.meta_bg=!strcmp(layout,"meta"),
+        .reserved_gdt_blocks=!strcmp(layout,"reserve") ? 8 : 0,
+        .reserved_blocks=32,.reserved_uid=42,.reserved_gid=75,.directory_index=1};
+    if(fresh) {
+        host.options_data=&opts;
+        host.options_bytes=sizeof(opts);
+        host.options_format_id="ext2";
+        host.volume_bytes=small;
+        OK(vol->format(&host,2,"LAYOUT",0));
+        host.volume_bytes=large;
+    }
+    REQUIRE(media.bytes==large);
+    OK(core->mount(&host,&v,&info));
+    if(fresh) {
+        OK(core->create(v,"/seed",IFS_FS_ENTRY_FILE));
+        OK(core->write(v,"/seed",0,"native",6));
+    }
+    read_back("/seed",0,"native",6);
+    clean();
+    uint64_t target=!strcmp(operation,"shrink") ? small : large;
+    REQUIRE(info.total_bytes!=target);
+    media.fail_flush=media.flushes+2;
+    REQUIRE(vol->resize(v,target,0)==IFS_FS_IO_ERROR);
+    media.fail_flush=0;
+    reopen();
+    REQUIRE(info.total_bytes!=target);
+    read_back("/seed",0,"native",6);
+    OK(vol->resize(v,target,0));
+    reopen();
+    REQUIRE(info.total_bytes==target);
+    read_back("/seed",0,"native",6);
+    OK(core->create(v,"/roundtrip",IFS_FS_ENTRY_FILE));
+    OK(core->write(v,"/roundtrip",20480,"payload",7));
+    reopen();
+    read_back("/roundtrip",20480,"payload",7);
+    OK(core->remove(v,"/roundtrip"));
+    finish();
+    // Simulate a Linux writable mount interrupted with a stale summary.
+    uint16_t state=0;
+    uint32_t before=0;
+    int fd=open(path,O_RDWR);
+    REQUIRE(fd>=0);
+    REQUIRE(pread(fd,&before,4,1024+12)==4 && before>0);
+    REQUIRE(pwrite(fd,&state,2,1024+58)==2);
+    uint32_t stale=before-1;
+    REQUIRE(pwrite(fd,&stale,4,1024+12)==4);
+    REQUIRE(close(fd)==0);
+    ready(path,512,0);
+    OK(core->mount(&host,&v,&info));
+    uint64_t recovered=0;
+    OK(maps->recover(v,0,&recovered));
+    REQUIRE(recovered==1);
+    REQUIRE(info.free_bytes==(uint64_t)before*1024);
+    read_back("/seed",0,"native",6);
+    finish();
+    printf("LAYOUT_RESIZE_RECOVERY_PASS %s %s %s\n",path,layout,operation);
+}
 int main(int argc,char **argv) {
     const IfsFsModuleApiV2 *api=infiltrator_filesystem_api_v2();
     core=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_CORE);
@@ -376,7 +444,8 @@ int main(int argc,char **argv) {
     meta=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_METADATA);
     handles=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_HANDLES);
     maps=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_DEFRAG);
-    if(argc==3 && !strcmp(argv[1],"groups")) many_groups(argv[2]);
+    if(argc==5 && !strcmp(argv[1],"reshape")) reshape(argv[2],argv[3],argv[4]);
+    else if(argc==3 && !strcmp(argv[1],"groups")) many_groups(argv[2]);
     else if(argc==3) external(argv[2],!strcmp(argv[1],"inline") ? 2 : !strcmp(argv[1],"guest"));
     else if(argc==6) variant(argv[1],atoi(argv[2]),atoi(argv[3]),atoi(argv[4]),atoi(argv[5]));
     else return 1;
