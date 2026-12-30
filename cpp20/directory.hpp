@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
-#include "inode.hpp"
+#include "htree.hpp"
 namespace ext2 {
 struct Name {
     const char *p{};
@@ -64,7 +64,75 @@ public:
         }
         return done;
     }
+    // Use the index for lookups and walk every edge during the ownership
+    // audit. Hash intervals narrow the search. The full name decides a hit.
+    int index(Name name,Record *result) {
+        Page *root;
+        EXT_TRY(mapper.block(0,root));
+        if (!root || !(v.compat&dirIndex)) return corrupt;
+        Byte *header=root->bytes();
+        if (u16(header+4)!=12 || u16(header+16)!=v.bs-12 || u32(header+24) ||
+            header[29]!=8 || header[31]) return corrupt;
+        if (header[28]>5 || header[30]>1) return unsupported;
+        DirectoryHash hash(tx.sb,header[28]);
+        U32 target=result ? hash.major(name.p,name.len) : 0;
+        U32 pages=dir.size()/v.bs;
+        Buffer<> seen(v,result ? 1 : ceilDiv(pages,8));
+        if (!seen) return oom;
+        bool found=false;
+        U32 visited=1;
+        auto descend=[&](auto &self,Page *p,U32 offset,U32 depth,U64 start,U64 end)->int {
+            Byte *entries=p->bytes()+offset;
+            U32 limit=u16(entries),count=u16(entries+2);
+            if (limit!=(v.bs-offset)/8 || !count || count>limit) return corrupt;
+            U64 low=start;
+            for (U32 i=0;i<count;++i) {
+                U64 high=i+1<count ? u32(entries+8*i+8) : end;
+                U32 block=u32(entries+8*i+4);
+                if (!block || block>=pages || low>high || high>end ||
+                    (low==high && !(low&1))) return corrupt;
+                U64 begin=low&~1ull;
+                low=high;
+                if (result && (target<begin || target>=high)) continue;
+                if (!result) {
+                    if (bit(seen.get(),block)) return corrupt;
+                    assignBit(seen.get(),block);
+                    ++visited;
+                }
+                Page *child;
+                EXT_TRY(mapper.block(block,child));
+                if (!child) return corrupt;
+                if (depth) {
+                    Byte *q=child->bytes();
+                    if (u32(q) || u16(q+4)!=(v.bs==65536 ? 65535 : v.bs)) return corrupt;
+                    EXT_TRY(self(self,child,8,depth-1,begin,high));
+                    continue;
+                }
+                for (U32 pos=0;pos<v.bs;) {
+                    Record r;
+                    EXT_TRY(r.parse(v,child,pos));
+                    pos+=r.span;
+                    if (!r.ino) continue;
+                    if (r.name.dot()) return corrupt;
+                    U32 value=hash.major(r.name.p,r.name.len);
+                    if (value<begin || value>=high) return corrupt;
+                    if (result && value==target && r.name.len==name.len &&
+                        !memcmp(r.name.p,name.p,name.len)) {
+                        if (found) return corrupt;
+                        *result=r;
+                        found=true;
+                    }
+                }
+            }
+            return ok;
+        };
+        EXT_TRY(descend(descend,root,32,header[30],0,1ull<<32));
+        if (!result) return visited==pages ? ok : corrupt;
+        return found ? ok : absent;
+    }
+
     int find(Name name,Record &entry) {
+        if ((dir.flags()&indexed) && !name.dot()) return index(name,&entry);
         U64 pos=0;
         for (;;) {
             int rc=next(pos,entry);

@@ -231,7 +231,7 @@ int main(int argc,char **argv)
         CHECK(!memcmp(copy,bb,sizeof(bb)));
     }
     CHECK(core->unmount(session)==IFS_FS_OK);
-    puts("EXT2 Common V2 native format, allocation, real map, journalled relocation, growth and payload verification PASS");
+    puts("EXT2 Common V2 native format, allocation, real map, ordered relocation, growth and payload verification PASS");
     result=0;
 done:
     close(m.fd);

@@ -108,6 +108,7 @@ class Audit {
         ++dirs[(number-1)/v.ipg];
         EXT_TRY(inspect(dir));
         Directory d(scan,dir);
+        if (dir.flags()&indexed) EXT_TRY(d.index({},nullptr));
         U64 cursor=0;
         U32 self=0,up=0,children=0;
         Record r;

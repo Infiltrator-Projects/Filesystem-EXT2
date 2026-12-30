@@ -114,13 +114,18 @@ struct Geometry {
     // budget. A completely populated tree must include its index pages.
     U64 maxSize() const {
         if (!(roCompat & largeFile)) return 0x7fffffff;
-        U64 p=bs/4, lo=0, hi=12+p+p*p+p*p*p;
+        U64 p=bs/4, sectors=UINT32_MAX/(bs/512);
+        // Linux 2.6.32 reserves all three levels of indirect metadata.
+        U64 overhead=3+2*p+p*p;
+        if (sectors>overhead) return least(12+p+p*p+p*p*p,sectors-overhead)*bs;
+        // Beyond that kernel's page sizes use the actual populated tree.
+        U64 lo=0,hi=sectors;
         while (lo<hi) {
             U64 n=(lo+hi+1)/2, rest=n>12 ? n-12 : 0;
             U64 meta=ceilDiv(rest,p);
             if (rest>p) meta+=ceilDiv(rest-p,p*p);
             if (rest>p+p*p) ++meta;
-            if (n+meta<=UINT32_MAX/(bs/512)) lo=n;
+            if (n+meta<=sectors) lo=n;
             else hi=n-1;
         }
         return lo*bs;
@@ -135,7 +140,7 @@ struct Geometry {
         inodeBytes=revision ? u16(s+88) : 128;
         firstInode=revision ? u32(s+84) : 11;
         compat=u32(s+92); incompat=u32(s+96); roCompat=u32(s+100);
-        if ((compat&4) || (incompat & ~(fileType|metaBg)) ||
+        if ((compat&4) || (roCompat&0x200) || (incompat & ~(fileType|metaBg)) ||
             (writing && ((roCompat&~7u) || (compat&~0x3bu) || creator!=0)))
             return unsupported;
         if (!revision && (compat || incompat || roCompat)) return unsupported;
