@@ -58,6 +58,6 @@ Common V2 is the independent provider interface: https://github.com/Infiltrator-
 
 Historical source or test reference: https://github.com/Infiltrator-Projects/Filesystem-EXT2/actions/runs/45534075017 .
 
-## Sources and outstanding qualification
+## Sources and qualification
 
-Pinned source: https://github.com/torvalds/linux/blob/v2.6.32/include/linux/ext2_fs.h ; algorithms in https://github.com/torvalds/linux/tree/v2.6.32/fs/ext2 . Independent utilities: https://github.com/tytso/e2fsprogs . Cross-check authentic revision-zero and dynamic images, EA variants, legacy indexed directories and sparse pointers. Exact META_BG layout, optional OS-specific fields and HTree algorithms need dedicated tests.  This reference documents native format semantics, not the current Common V2 implementation or release qualification.
+The technical baseline is the [Linux 2.6.32 EXT2 header](https://github.com/torvalds/linux/blob/v2.6.32/include/linux/ext2_fs.h), its [driver](https://github.com/torvalds/linux/tree/v2.6.32/fs/ext2) and [e2fsprogs 1.41.12](https://github.com/tytso/e2fsprogs/tree/v1.41.12). The [native compatibility record](NATIVE-COMPATIBILITY.md) covers both revisions, multiple META_BG and reserved descriptor layouts, EA storage, sparse files and three legacy HTree hash families. The original guest is x86-64 Linux. Other creator operating systems and physical failure modes require separate evidence.

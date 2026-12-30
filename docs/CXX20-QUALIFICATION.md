@@ -1,5 +1,7 @@
 # EXT2 C++20 implementation and qualification
 
+This record describes the historical 1.0.33 release. The [native compatibility record](NATIVE-COMPATIBILITY.md) covers subsequent changes to dependency isolation, recovery, metadata and resizing.
+
 30 December 2026 · EXT2 1.0.33 · Qualified on `rewrite/ext2-cxx20`
 
 The comparison baseline is [main at 965cddd9](https://github.com/Infiltrator-Projects/Filesystem-EXT2/tree/965cddd9a22ffb22b05b087a7d513674432fc68d), version 1.0.32. The [qualified C++20 source](https://github.com/Infiltrator-Projects/Filesystem-EXT2/tree/c5bb9fe458938cfcf3ac94471ce263a4e449103c) was promoted for release 1.0.33. The [final rewrite run](https://github.com/Infiltrator-Projects/Filesystem-EXT2/actions/runs/52683788297) passed all 12 tests, both Linux exchanges and the hosted sanitizers. The target is the [repository's Linux 2.6.32 EXT2 reference](EXT2-TECHNICAL-REFERENCE.md), covering Linux revision 0 and dynamic revision 1.

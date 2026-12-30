@@ -53,6 +53,25 @@ cmp defects recorded
 test "$(debugfs -R 'cat /seed' bad.img 2>/dev/null)" = driver
 echo BAD_BLOCKS_INDIRECT_PASS
 rm bad.img
+# A reserved boot inode has no directory name. Its data belongs to the
+# loader and must survive an unrelated provider write and a complete scrub.
+truncate -s 36M boot.img
+mke2fs -q -F -t ext2 -b 1024 -I 128 boot.img
+debugfs -w -R 'write payload /seed' boot.img
+debugfs -w -R 'set_inode_field <5> mode 0100600' boot.img
+debugfs -w -R 'set_inode_field <5> links_count 1' boot.img
+debugfs -w -R 'set_inode_field <5> size 1024' boot.img
+debugfs -w -R 'fallocate <5> 0 0' boot.img
+location=$(debugfs -R 'blocks <5>' boot.img 2>/dev/null | awk 'NF==1 {print $1}')
+test "$location" -gt 0
+printf 'loader-test' | dd of=boot.img bs=1024 seek="$location" conv=notrunc status=none
+e2fsck -fn boot.img
+"$testbin" native boot.img
+e2fsck -fn boot.img
+debugfs -R 'dump <5> loader.data' boot.img
+test "$(head -c11 loader.data)" = loader-test
+echo BOOT_LOADER_INODE_PASS
+rm boot.img
 for block in 8192 16384 32768 65536; do
     "$testbin" wide wide.img "$block"
     e2fsck -fn wide.img

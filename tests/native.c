@@ -141,6 +141,9 @@ static void metadata(const char *path) {
     OK(core->create(v,"/bsd/child",IFS_FS_ENTRY_FILE));
     OK(meta->get(v,"/bsd/child",&m));
     CHECK(m.group==502 && m.owner==65534);
+    OK(core->create(v,"/group/bsd-dir",IFS_FS_ENTRY_DIRECTORY));
+    OK(meta->get(v,"/group/bsd-dir",&m));
+    CHECK(m.group==(123456&65535) && !(m.mode&02000));
     clean();
     policy.flags=IFS_EXT2_SYSVGROUPS;
     policy.gid=503;

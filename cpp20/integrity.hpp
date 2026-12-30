@@ -72,7 +72,7 @@ class Audit {
         }
         U64 sectors=U64(count)*(v.bs/512);
         if (sectors!=n.sectors()) {
-            if (!repairing || bad || n.type==link || sectors>UINT32_MAX) return corrupt;
+            if (!repairing || bad || n.number==5 || n.type==link || sectors>UINT32_MAX) return corrupt;
             Inode corrected;
             EXT_TRY(corrected.load(tx,n.number));
             put32(corrected.raw+28,sectors);
@@ -87,12 +87,22 @@ class Audit {
         if (bad.ea() || bad.sectors()%(v.bs/512) ||
             u32(bad.raw+4)!=U32(U64(bad.sectors())*512)) return corrupt;
         EXT_TRY(inspect(bad,true));
-        // Do not reclaim data attached to a reserved inode with semantics
-        // this volume has not negotiated (boot loader, journal, etc.).
+        // The boot loader may own blocks without a directory entry.
+        // Never reinterpret an unrelated reserved inode as a user file.
         for (U32 k=3;k<v.firstInode;++k) {
             if (k==7 && (v.compat&resizeInode)) continue;
             Inode reservedNode;
             EXT_TRY(reservedNode.load(tx,k,true));
+            if (k==5) {
+                U32 mode=u16(reservedNode.raw)&0170000;
+                if (mode==modes[directory]) return corrupt;
+                if ((mode && mode!=modes[file]) || (reservedNode.flags()&unknownLayout))
+                    return unsupported;
+                reservedNode.type=file;
+                if (reservedNode.size()>v.maxSize()) return corrupt;
+                EXT_TRY(inspect(reservedNode));
+                continue;
+            }
             if (reservedNode.sectors() || reservedNode.ea()) return unsupported;
             for (U32 i=0;i<15;++i) if (u32(reservedNode.raw+40+4*i)) return unsupported;
         }

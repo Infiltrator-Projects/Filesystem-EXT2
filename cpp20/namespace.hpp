@@ -29,7 +29,7 @@ inline int addAt(Mutation &tx,Inode &parent,Name name,U32 type,
     v.writeId(p+24,p+122,v.policy.gid);
     if ((v.policy.flags & IFS_EXT2_GRPID) || (u16(parent.raw)&02000)) {
         v.writeId(p+24,p+122,v.readId(parent.raw+24,parent.raw+122));
-        if (type==directory && (u16(parent.raw)&02000)) mode|=02000;
+        if (type==directory && !(v.policy.flags&IFS_EXT2_GRPID)) mode|=02000;
     }
     put16(p,modes[type]|mode);
     put32(p+32,maskFlags(type,parent.flags() & inheritedFlags));

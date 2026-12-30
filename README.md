@@ -15,7 +15,7 @@
 
 ## 1. Purpose and format scope
 
-Second extended filesystem, without a native journal. This repository owns the format-specific implementation of `EXT2.so` for InfiltratorOS.
+This repository implements the second extended filesystem for InfiltratorOS. The reference is [Linux 2.6.32 EXT2](https://github.com/torvalds/linux/tree/v2.6.32/fs/ext2), covering the original revision 0 and dynamic revision 1. [Native compatibility](docs/NATIVE-COMPATIBILITY.md) records the format rules, build requirements, tests and limits of this source tree. The published 1.0.33 release has a [separate qualification record](docs/CXX20-QUALIFICATION.md).
 
 ## 2. On-disk architecture and invariants
 
@@ -25,21 +25,32 @@ Superblock and group descriptors locate inode and block allocation bitmaps and i
 
 The production target builds one freestanding C++20 implementation of `EXT2.so`. It exports the existing `infiltrator_filesystem_api_v2` C entry point. The Common V2 host supplies bounded sector I/O, memory, durability and optional services. The existing C implementation and platform adapters remain available for comparison and fixture tests. The installed driver does not link them.
 
-The provider implements core operations, file and directory handles, POSIX metadata, hard and symbolic links, special inodes, extended attributes, ACLs, format profiles, volume maintenance, physical allocation queries and relocation. Format variant 2 keeps the existing 4 KiB Linux revision 1 default. Variant 0 selects 1 KiB revision 0. The [format options](include/ext2_format.h) select other native geometries. See the [implementation and test record](docs/CXX20-QUALIFICATION.md) for the tested combinations and limits.
+The provider implements core operations, file and directory handles, POSIX metadata, hard and symbolic links, special inodes, extended attributes, ACLs, format profiles, volume maintenance, physical allocation queries and relocation. Format variant 2 keeps the existing 4 KiB Linux revision 1 default. Variant 0 selects 1 KiB revision 0. The [layout and mount options](include/ext2_format.h) select other native geometries, features and Linux policies. Common V2 defines how the host calls the provider. All EXT2 format decisions are local. The driver exposes no snapshots, alternate data streams, extents-based storage or journal.
 
 ## 4. Integrity, mutation, allocation and recovery
 
 Writable hosts must have exclusive access and durable flushes. The provider checks ownership before its first normal mutation. A rename, unlink or file write stages its complete change before issuing writes. Reported I/O errors trigger restoration of the original blocks. When restoration fails the session rejects further I/O. An abrupt stop can still require native checking. EXT2 has no journal.
 
+An explicit repair can restore unambiguous ownership, link counts, allocation maps, directory parent references and summaries. It can reconnect intact files and directory trees under `/lost+found`. A selected backup superblock can be inspected read-only. Restoring the primary requires a separate request. Duplicate block owners stop repair. Resizing supports traditional, reserved descriptor and META_BG layouts and protects live files in the tail of a shrinking volume.
+
 Relocation uses a separate plan and bounded batches. Each batch writes and reads back the destination before changing live pointers. Releasing the plan permits ordinary mutation again. The verifier checks the payload, sparse mapping, placement, free space and ownership after the move.
 
 ## 5. Build, installation and release
 
-The target installation is `/System/Filesystems/EXT2.so` and `/System/Resources/Documentation/Filesystem-EXT2.pdf`. The project release policy is a portable amd64 DEB and a CPU-native source-first RUN, with GitHub's automatic source archive; do not treat this policy statement as verification of the current installer payload. The release workflow is the authoritative executable build and package specification. Historical adapters and test artifacts are not additional production filesystem authorities.
+Build the freestanding amd64 driver offline from this checkout with GCC, GNU binutils, Bash and standard command-line tools.
+
+```sh
+make
+bash standalone/build.sh --profile aggressive --output build/native/EXT2.so
+```
+
+The default output is `build/EXT2.so`. The [ABI header](include/infiltratr/filesystem_module_v2.h) is included. Neither build fetches code or requires another project, a system SDK, libc headers, C++ library headers or an external filesystem library. Each build checks for zero undefined dynamic symbols, zero shared library requirements and a single Common V2 entry point.
+
+`make install DESTDIR="$PWD/stage"` stages the module and manual. The Debian package installs `/System/Filesystems/EXT2.so` and `/System/Resources/Documentation/Filesystem-EXT2.pdf`. Its source-first installer accepts `--source DIRECTORY` for an offline build from a matching checkout or archive. See [packaging and test tools](docs/NATIVE-COMPATIBILITY.md#building-and-verifying) for details.
 
 ## 6. Qualification and limitations
 
-[Branch qualification runs](https://github.com/Infiltrator-Projects/Filesystem-EXT2/actions/workflows/ext2-cxx20.yml?query=branch%3Arewrite%2Fext2-cxx20) cover the original Linux 2.6.32 guest, current Linux and BOOT, independent filesystem tools, fault injection, a pinned baseline and hosted sanitizers. The [qualification record](docs/CXX20-QUALIFICATION.md) explains what the results establish. Use disposable images for destructive tests. The [rewrite qualification run](https://github.com/Infiltrator-Projects/Filesystem-EXT2/actions/runs/52683788297) tested the C++20 source before promotion. The release build checks both [provider hashes](docs/PROVIDER.sha256) and [release inputs](docs/RELEASE.sha256) before packaging.
+The [branch workflow](https://github.com/Infiltrator-Projects/Filesystem-EXT2/actions/workflows/ext2-cxx20.yml?query=branch%3Arewrite%2Fext2-native-completion) verifies the [provider](docs/PROVIDER.sha256) and [release inputs](docs/RELEASE.sha256). It tests both media origins in an original Linux 2.6.32 guest, Linux utilities, BOOT under UEFI Secure Boot, offline packages, rollback, fault injection and hosted sanitizers. Each run identifies the exact source commit. [Test coverage and limits](docs/NATIVE-COMPATIBILITY.md#verification-matrix) distinguish the reference guest from wider-block image checks and physical hardware.
 
 ## 7. Technical references and provenance
 
