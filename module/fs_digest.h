@@ -50,8 +50,9 @@ typedef struct {
 
 static void fs_digest_start(FsDigest *md)
 {
-    *md = (FsDigest){.state = {0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,
-                                0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19}};
+    const FsDigest initial = {{0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,
+                                0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19},0,{0}};
+    *md = initial;
 }
 
 static void fs_digest_update(FsDigest *md, const uint8_t *data, size_t size)
@@ -90,12 +91,12 @@ static void fs_digest_finish(FsDigest *md, uint8_t out[32])
         infiltratr_store_be32(out + 4*i, md->state[i]);
 }
 
-static int fs_digest(const void *data, size_t size, uint8_t out[32])
+static inline int fs_digest(const void *data, size_t size, uint8_t out[32])
 {
     if ((!data && size) || !out) return 0;
     FsDigest md;
     fs_digest_start(&md);
-    fs_digest_update(&md, data, size);
+    fs_digest_update(&md, (const uint8_t *)data, size);
     fs_digest_finish(&md, out);
     return 1;
 }

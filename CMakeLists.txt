@@ -1,6 +1,9 @@
 cmake_minimum_required(VERSION 3.20)
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" FILESYSTEM_VERSION LIMIT_COUNT 1)
-project(FilesystemEXT VERSION ${FILESYSTEM_VERSION} LANGUAGES C)
+project(FilesystemEXT VERSION ${FILESYSTEM_VERSION} LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
 include(CTest)
 include(FetchContent)
 find_package(OpenSSL REQUIRED)
@@ -37,18 +40,10 @@ target_include_directories(ext-core PRIVATE "${EXT_SRC}" "${CMAKE_CURRENT_SOURCE
 target_compile_definitions(ext-core PRIVATE _GNU_SOURCE _FILE_OFFSET_BITS=64)
 target_compile_options(ext-core PRIVATE -Wall -Wextra -Wpedantic -Werror)
 target_link_libraries(ext-core PUBLIC InfiltratrCommon::Common OpenSSL::Crypto SQLite::SQLite3 Threads::Threads)
-# Independently build only the EXT2 variant from source owned by this repo.
-# Use one independently owned EXT2 driver, not a generic three-format loop.
- # Keep the genuine freestanding EXT2 drop-in engine alongside the
- # separately owned EXT Test Media/Defragmenter fixture ABI in ONE EXT2.so.
- # Test Media must not reject an otherwise installed EXT2 module.
- # Production .so is V2-only and links one portable engine, no Defragmenter
- # V1 entrypoint, CLI worker or imported legacy host-service adapters.
- add_library(ext-ext2-driver SHARED
-  module/ext2_common.c
-  native/filesystems/ext2/core/ext2_core.c
-  native/filesystems/ext2/core/ext2_engine.c
-  native/filesystems/ext2/module/ext2_module.c)
+# Only the new engine and the standalone memory primitives enter EXT2.so.
+ add_library(ext-ext2-driver SHARED cpp20/provider.cpp)
+ target_compile_options(ext-ext2-driver PRIVATE
+  "$<$<COMPILE_LANGUAGE:CXX>:-fno-rtti;-fno-exceptions;-fno-threadsafe-statics;-fno-use-cxa-atexit>")
  set_target_properties(ext-ext2-driver PROPERTIES PREFIX "" OUTPUT_NAME "EXT2" SUFFIX ".so"
   C_VISIBILITY_PRESET hidden)
  # Both installed .deb and native .run carry this one ELF carrier, not an
@@ -71,7 +66,7 @@ target_link_libraries(ext-core PUBLIC InfiltratrCommon::Common OpenSSL::Crypto S
    -ffreestanding -fno-builtin -fno-stack-protector -fno-tree-loop-distribute-patterns -mno-red-zone -mgeneral-regs-only -fcf-protection=none -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0)
  # GCC training and sanitizer runs use compiler instrumentation. Never install
 # those temporary objects. The final profile-use build must pass the ELF audit.
-if("${CMAKE_C_FLAGS} ${CMAKE_C_FLAGS_RELEASE} ${CMAKE_SHARED_LINKER_FLAGS}" MATCHES "-f(profile-generate|sanitize)")
+if("${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_RELEASE} ${CMAKE_C_FLAGS} ${CMAKE_C_FLAGS_RELEASE} ${CMAKE_SHARED_LINKER_FLAGS}" MATCHES "-f(profile-generate|sanitize)")
   set(IFS_TEST_INSTRUMENTED TRUE)
   target_link_options(ext-ext2-driver PRIVATE -Wl,-Bsymbolic)
   install(CODE [[message(FATAL_ERROR "Instrumented test output cannot be installed")]])

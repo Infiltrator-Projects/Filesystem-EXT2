@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "metadata.hpp"
+#include "../module/filesystem_partition_provider_v2.h"
+
+namespace ext2 {
+static int query(void *id,IfsFsVolumeInfoV2 *out) {
+    return session(id,[&](Volume &v){return v.describe(out);});
+}
+static int label(void *id,char *dst,U32 cap,U32 *bytes) {
+    if (!bytes || !dst) return invalid;
+    *bytes=0;
+    return session(id,[&](Volume &v){
+        const char *s=reinterpret_cast<char *>(v.super+120);
+        U32 len=strnlen(s,16);
+        if (cap<=len) return full;
+        memcpy(dst,s,len);
+        dst[len]=0;
+        *bytes=len;
+        return ok;
+    });
+}
+static int setLabel(void *id,const char *s) {
+    if (!s || strnlen(s,17)>16) return invalid;
+    return mutate(id,[&](Mutation &tx){
+        if (!tx.v.revision) return unsupported;
+        memset(tx.sb+120,0,16);
+        memcpy(tx.sb+120,s,strlen(s));
+        return ok;
+    });
+}
+static int sync(void *id) { return session(id,[](Volume &v){return v.flush();}); }
+static int resize(void *id,U64 bytes,U32 flags) {
+    return session(id,[&](Volume &v){return resizeVolume(v,bytes,flags);});
+}
+static int diagnose(void *id,U32 flags,U64 *out,bool deep,bool fix) {
+    if (!out || flags) return invalid;
+    *out=0;
+    return session(id,[&](Volume &v){
+        if (fix) EXT_TRY(v.writable());
+        v.checked=false;
+        int rc=Audit(v,false,deep).run();
+        if (rc!=corrupt) return rc;
+        if (fix) EXT_TRY(Audit(v,true,false).run());
+        *out=1;
+        return ok;
+    });
+}
+static int check(void *id,U32 flags,U64 *out) { return diagnose(id,flags,out,false,false); }
+static int repair(void *id,U32 flags,U64 *out) { return diagnose(id,flags,out,false,true); }
+static int scrub(void *id,U32 flags,U64 *out) { return diagnose(id,flags,out,true,false); }
+static int discard(void *id,U64 pos,U64 len) {
+    return session(id,[&](Volume &v){return trim(v,pos,len);});
+}
+static int allocation(void *id,U64 pos,IfsFsAllocationRangeV2 *out,U32 cap,U32 *count) {
+    if (!count) return invalid;
+    *count=0;
+    return session(id,[&](Volume &v){return space(v,pos,out,cap,count);});
+}
+static int mapFile(void *id,const char *path,U64 first,IfsFsExtentV2 *out,U32 cap,U32 *count) {
+    if (!count) return invalid;
+    *count=0;
+    return lookup(id,path,[&](Mutation &tx,Inode &n,Name){
+        return extents(tx,n,first,out,cap,count);
+    });
+}
+static int plan(void *id,const char *path,U32 policy,void **out) {
+    if (!out) return invalid;
+    *out=nullptr;
+    if (!path || strcmp(path,"/") || policy>100) return unsupported;
+    return session(id,[&](Volume &v){
+        if (v.plan || v.handles) return busy;
+        void *mem=v.allocate(sizeof(Plan));
+        if (!mem) return oom;
+        v.plan=new(mem) Plan{token(),nullptr,false};
+        int rc=buildPlan(v,policy);
+        if (rc) releasePlan(v);
+        else *out=reinterpret_cast<void *>(v.plan->id);
+        return rc;
+    });
+}
+static bool matches(Volume &v,void *p) {
+    return v.plan && v.plan->id==reinterpret_cast<uintptr_t>(p);
+}
+static int execute(void *id,void *p,U64 *bytes) {
+    if (!bytes) return invalid;
+    *bytes=0;
+    return session(id,[&](Volume &v){return matches(v,p) ? relocate(v,bytes) : invalid;});
+}
+static int verify(void *id,void *p) {
+    return session(id,[&](Volume &v){return matches(v,p) ? verifyMoves(v) : invalid;});
+}
+static int recover(void *id,U32 flags,U64 *count) {
+    if (!count || flags) return invalid;
+    *count=0;
+    return session(id,[&](Volume &v){
+        *count=v.recovered;
+        v.recovered=false;
+        return ok;
+    });
+}
+static void release(void *id,void *p) {
+    session(id,[&](Volume &v){
+        if (matches(v,p)) releasePlan(v);
+        return ok;
+    },true);
+}
+static int partition(const IfsFsModuleApiV2 *api,U64 capacity,U32 sector,U64 end,
+                     IfsPartitionV2 *s) {
+    if (!s) return invalid;
+    if (sector>standard.block_bytes) return unsupported;
+    Geometry g;
+    EXT_TRY(ifs_provider_plan_partition_v2(api,capacity,sector,end,s));
+    return layout(g,s->bytes,standard);
+}
+static const IfsFsCoreOpsV2 core{{2,sizeof(core),IFS_FS_GROUP_CORE,0,IFS_FS_CORE_ALL},
+    probe,mount,unmount,stat,list,read,write,create,remove,rename,truncate};
+static const IfsFsHandlesV2 handles{{2,sizeof(handles),IFS_FS_GROUP_HANDLES,0,IFS_FS_HANDLE_ALL},
+    openFile,closeFile,readFile,writeFile,resizeFile,syncFile,openDir,nextDir,closeDir};
+static const IfsFsMetadataOpsV2 meta{{2,sizeof(meta),IFS_FS_GROUP_METADATA,0,IFS_FS_META_ALL},
+    getMetadata,setMetadata,symlink,readlink,hardlink,getAttr,setAttr,getAcl,setAcl};
+static const IfsFsVolumeOpsV2 vol{{2,sizeof(vol),IFS_FS_GROUP_VOLUME,0,IFS_FS_VOLUME_ALL},
+    query,label,setLabel,sync,resize,check,repair,scrub,discard,mkfs};
+static const IfsFsDefragOpsV2 defrag{{2,sizeof(defrag),IFS_FS_GROUP_DEFRAG,0,IFS_FS_DEFRAG_ALL},
+    mapFile,plan,execute,verify,recover,release};
+static const IfsFsAllocationOpsV2 ranges{
+    {2,sizeof(ranges),IFS_FS_GROUP_ALLOCATION,0,IFS_FS_ALLOCATION_ALL},allocation};
+static const IfsFsFormatProfileOpsV2 defaults{
+    {2,sizeof(defaults),IFS_FS_GROUP_FORMAT_PROFILE,0,IFS_FS_FORMAT_PROFILE_DEFAULT},profile};
+static const IfsFsGroupHeaderV2 *group(U32 id,U32 low,U32 high) {
+    if (low>2 || high<2) return nullptr;
+    switch (id) {
+        case IFS_FS_GROUP_CORE: return &core.header;
+        case IFS_FS_GROUP_HANDLES: return &handles.header;
+        case IFS_FS_GROUP_METADATA: return &meta.header;
+        case IFS_FS_GROUP_VOLUME: return &vol.header;
+        case IFS_FS_GROUP_DEFRAG: return &defrag.header;
+        case IFS_FS_GROUP_ALLOCATION: return &ranges.header;
+        case IFS_FS_GROUP_FORMAT_PROFILE: return &defaults.header;
+        default: return nullptr;
+    }
+}
+constexpr U64 mask=IFS_FS_GROUP_ALL&~(IFS_FS_GROUP_BIT(IFS_FS_GROUP_STREAMS)|
+                                      IFS_FS_GROUP_BIT(IFS_FS_GROUP_SNAPSHOTS));
+static const IfsPartitionModuleV2 descriptor{
+    {2,sizeof(IfsPartitionModuleV2),"ext2",
+     IFS_FS_PROFILE_HOSTED|IFS_FS_PROFILE_FREESTANDING|IFS_FS_PROFILE_FIRMWARE,mask,group},
+    IFS_PARTITION_V2_TAG,partition,ifs_provider_create_partitions_v2};
+__attribute__((used,retain,section(".ifsmeta"))) static const char tag[]="IFS-MODULE:ext2:common2";
+} // namespace ext2
+
+extern "C" __attribute__((visibility("default")))
+const IfsFsModuleApiV2 *infiltrator_filesystem_api_v2() {
+    return &ext2::descriptor.base;
+}
+

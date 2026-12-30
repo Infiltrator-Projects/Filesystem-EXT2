@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include <infiltratr/filesystem_module_v2.h>
+#include <new>
+#include <string.h>
+
+namespace ext2 {
+using Byte = uint8_t;
+using U32 = uint32_t;
+using U64 = uint64_t;
+using Host = IfsFsHostRuntimeV2;
+constexpr int ok = IFS_FS_OK, done = IFS_FS_END, absent = IFS_FS_NOT_FOUND;
+constexpr int invalid = IFS_FS_INVALID, io = IFS_FS_IO_ERROR, corrupt = IFS_FS_CORRUPT;
+constexpr int full = IFS_FS_NO_SPACE, exists = IFS_FS_EXISTS, denied = IFS_FS_ACCESS;
+constexpr int oom = IFS_FS_NO_MEMORY, unsupported = IFS_FS_UNSUPPORTED, busy = IFS_FS_BUSY;
+#define EXT_TRY(expression) do { const int status_ = (expression); if (status_) return status_; } while (0)
+
+constexpr U64 least(U64 a, U64 b) { return a < b ? a : b; }
+constexpr U64 ceilDiv(U64 n, U64 d) { return n/d + (n%d != 0); }
+constexpr U32 align4(U32 n) { return (n + 3) & ~3u; }
+constexpr bool power2(U32 n) { return n && !(n & (n-1)); }
+inline U32 u16(const Byte *p) { return p[0] | (U32(p[1]) << 8); }
+inline U32 u32(const Byte *p) { return u16(p) | (u16(p+2) << 16); }
+inline void put16(Byte *p, U32 n) { p[0] = Byte(n); p[1] = Byte(n >> 8); }
+inline void put32(Byte *p, U32 n) { put16(p,n); put16(p+2,n >> 16); }
+inline bool bit(const Byte *p, U32 i) { return p[i/8] & (1u << (i%8)); }
+inline void assignBit(Byte *p, U32 i, bool on = true) {
+    const Byte mask = Byte(1u << (i%8));
+    if (on) p[i/8] |= mask;
+    else p[i/8] &= Byte(~mask);
+}
+
+struct Device {
+    Host host{};
+    explicit Device(const Host &source) {
+        memcpy(&host,&source,least(source.structure_bytes,sizeof(host)));
+        host.structure_bytes = least(source.structure_bytes,sizeof(host));
+    }
+    bool readonly() const { return host.capabilities & IFS_FS_HOST_READ_ONLY; }
+    bool cancelled() const { return host.cancelled && host.cancelled(host.context); }
+    U32 now() const {
+        U64 t = host.realtime_ns ? host.realtime_ns(host.context)/1000000000 : 0;
+        return least(t,UINT32_MAX);
+    }
+    void *allocate(size_t n) const { return host.allocate(host.context,n); }
+    void release(void *p) const { if (p) host.release(host.context,p); }
+    int read(U64 offset, void *p, U32 n) const {
+        return ifs_fs_host_read_bytes_v2(&host,offset,p,n);
+    }
+    int write(U64 offset, const void *p, U32 n) const {
+        return ifs_fs_host_write_bytes_v2(&host,offset,p,n);
+    }
+    int flush() const {
+        if (readonly()) return ok;
+        return host.flush(host.context) ? io : ok;
+    }
+};
+
+template<class T = Byte> class Buffer {
+    const Device &device;
+    T *data;
+public:
+    Buffer(const Device &d, size_t count) : device(d),
+        data(count && count <= SIZE_MAX/sizeof(T) ?
+             static_cast<T *>(d.allocate(count*sizeof(T))) : nullptr) {
+        if (data) memset(data,0,count*sizeof(T));
+    }
+    Buffer(const Buffer &) = delete;
+    Buffer &operator=(const Buffer &) = delete;
+    ~Buffer() { device.release(data); }
+    T *get() const { return data; }
+    T &operator[](size_t i) const { return data[i]; }
+    explicit operator bool() const { return data; }
+};
+
+constexpr U32 extAttr=8, resizeInode=16, dirIndex=32;
+constexpr U32 fileType=2, metaBg=16, sparseSuper=1, largeFile=2;
+constexpr U32 immutable=16, appendOnly=32, indexed=0x1000;
+constexpr U32 protectedFlags=immutable|appendOnly;
+constexpr U32 unknownLayout=0x4|0x200|0x400|0x800|0x80000|0x10000000;
+constexpr U32 maxLinks=32000;
+struct Geometry {
+    U32 bs{}, blocks{}, first{}, bpg{}, ipg{}, inodes{}, inodeBytes{}, firstInode{};
+    U32 groups{}, tableBlocks{}, descriptors{}, reservedGdt{}, firstMeta{};
+    U32 revision{}, compat{}, incompat{}, roCompat{}, creator{};
+    U64 start(U32 g) const { return first+U64(g)*bpg; }
+    U32 span(U32 g) const { return least(bpg,blocks-start(g)); }
+    U32 groupOf(U32 n) const { return (n-first)/bpg; }
+    U64 offset(U32 n) const { return U64(n)*bs; }
+    bool hasSuper(U32 g) const {
+        if (!(roCompat & sparseSuper) || g<2) return true;
+        constexpr U32 bases[]{3,5,7};
+        for (U32 prime : bases) {
+            U32 v=g;
+            while (!(v%prime)) v/=prime;
+            if (v==1) return true;
+        }
+        return false;
+    }
+    U32 descriptorBlock(U32 g) const {
+        U32 per=bs/32, ordinal=g/per;
+        if (!(incompat & metaBg) || ordinal<firstMeta)
+            return first+1+ordinal;
+        return start(ordinal*per)+hasSuper(ordinal*per);
+    }
+    U32 prefix(U32 g) const {
+        U32 per=bs/32;
+        if (!(incompat & metaBg))
+            return hasSuper(g) ? 1+descriptors+reservedGdt : 0;
+        if (g/per<firstMeta) return hasSuper(g) ? 1+firstMeta : 0;
+        return U32(hasSuper(g)) + (g%per<2 || g%per==per-1);
+    }
+    // Limit the highest offset by the pointer tree and the 512-byte i_blocks
+    // budget. A completely populated tree must include its index pages.
+    U64 maxSize() const {
+        if (!(roCompat & largeFile)) return 0x7fffffff;
+        U64 p=bs/4, lo=0, hi=12+p+p*p+p*p*p;
+        while (lo<hi) {
+            U64 n=(lo+hi+1)/2, rest=n>12 ? n-12 : 0;
+            U64 meta=ceilDiv(rest,p);
+            if (rest>p) meta+=ceilDiv(rest-p,p*p);
+            if (rest>p+p*p) ++meta;
+            if (n+meta<=UINT32_MAX/(bs/512)) lo=n;
+            else hi=n-1;
+        }
+        return lo*bs;
+    }
+    int decode(const Byte *s, U64 capacity, bool writing) {
+        if (u16(s+56)!=0xef53) return absent;
+        revision=u32(s+76); creator=u32(s+72);
+        if (revision>1 || u32(s+24)>6 || u32(s+24)!=u32(s+28)) return unsupported;
+        bs=1024u << u32(s+24);
+        blocks=u32(s+4); first=u32(s+20); bpg=u32(s+32);
+        inodes=u32(s); ipg=u32(s+40);
+        inodeBytes=revision ? u16(s+88) : 128;
+        firstInode=revision ? u32(s+84) : 11;
+        compat=u32(s+92); incompat=u32(s+96); roCompat=u32(s+100);
+        if ((compat&4) || (incompat & ~(fileType|metaBg)) ||
+            (writing && ((roCompat&~7u) || (compat&~0x3bu) || creator!=0)))
+            return unsupported;
+        if (!revision && (compat || incompat || roCompat)) return unsupported;
+        reservedGdt=(compat&resizeInode) ? u16(s+206) : 0;
+        firstMeta=(incompat&metaBg) ? u32(s+260) : 0;
+        if (first!=(bs==1024) || blocks<=first || offset(blocks)>capacity ||
+            !bpg || bpg>bs*8 || !ipg || ipg>bs*8 || firstInode<11 ||
+            !power2(inodeBytes) || inodeBytes<128 || inodeBytes>bs ||
+            ipg%(bs/inodeBytes) || inodes<2 || u32(s+8)>blocks ||
+            u32(s+12)>blocks || u32(s+16)>inodes) return corrupt;
+        groups=ceilDiv(blocks-first,bpg);
+        descriptors=ceilDiv(groups,bs/32);
+        tableBlocks=ipg/(bs/inodeBytes);
+        if (U64(groups)*ipg!=inodes || firstMeta>descriptors ||
+            tableBlocks+2+prefix(0)>bpg || (reservedGdt && (incompat&metaBg))) return corrupt;
+        if (writing && (bpg>65536 || ipg>65535)) return unsupported;
+        return ok;
+    }
+};
+
+struct Handle;
+struct Plan;
+struct Volume final : Device, Geometry {
+    Byte super[1024]{};
+    Handle *handles{};
+    Plan *plan{};
+    U32 hint{}, epoch{};
+    bool poisoned{}, recovered{}, checked{};
+    explicit Volume(const Host &h) : Device(h) {}
+    int load() {
+        EXT_TRY(read(1024,super,sizeof(super)));
+        return decode(super,host.volume_bytes,!readonly());
+    }
+    bool tiny() const { return inodes<firstInode; }
+    int writable() const {
+        if (poisoned) return io;
+        if (plan) return busy;
+        if (tiny()) return unsupported;
+        return readonly() ? denied : ok;
+    }
+    int describe(IfsFsVolumeInfoV2 *info) const {
+        if (!info || info->structure_bytes<sizeof(*info)) return invalid;
+        *info={sizeof(*info),2,255,bs,offset(blocks),offset(u32(super+12))};
+        return ok;
+    }
+};
+} // namespace ext2

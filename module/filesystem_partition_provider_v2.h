@@ -58,7 +58,11 @@ static inline int ifs_provider_plan_partition_v2(const IfsFsModuleApiV2 *api,
     if (!slot || !ifs_fs_partition_v2(api)) return IFS_FS_INVALID;
     const IfsFsFormatProfileOpsV2 *ops=(const IfsFsFormatProfileOpsV2 *)
         ifs_fs_group_v2(api,IFS_FS_GROUP_FORMAT_PROFILE);
+#ifdef __cplusplus
+    IfsFsFormatProfileV2 p{};
+#else
     IfsFsFormatProfileV2 p={0};
+#endif
     p.structure_bytes=sizeof(p);
     if (!ops || !ops->get_default || ops->get_default(&p)!=IFS_FS_OK ||
         !ifs_fs_format_profile_v2_valid(&p)) return IFS_FS_UNSUPPORTED;

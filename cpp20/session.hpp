@@ -1,0 +1,317 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include "maintenance.hpp"
+
+namespace ext2 {
+// Opaque tokens do not point into host allocations. The registry is locked
+// only while changing slot state, never while invoking host services.
+struct Slot {
+    uintptr_t id;
+    Volume *volume;
+    bool active;
+};
+static Slot slots[32];
+static bool gate,formatting;
+static uintptr_t counter;
+inline uintptr_t token() { return __atomic_add_fetch(&counter,1,__ATOMIC_RELAXED); }
+struct Guard {
+    Guard() { while (__atomic_test_and_set(&gate,__ATOMIC_ACQUIRE)) {} }
+    ~Guard() { __atomic_clear(&gate,__ATOMIC_RELEASE); }
+};
+struct Lease {
+    Slot *slot{};
+    int enter(void *id) {
+        if (!id) return invalid;
+        Guard lock;
+        for (auto &s:slots) if (s.id==reinterpret_cast<uintptr_t>(id)) {
+            if (s.active) return busy;
+            s.active=true;
+            slot=&s;
+            return ok;
+        }
+        return invalid;
+    }
+    void forget() {
+        Guard lock;
+        *slot={};
+        slot=nullptr;
+    }
+    ~Lease() { if (slot) { Guard lock; slot->active=false; } }
+};
+template<class F> int session(void *id,F fn,bool closing=false) {
+    Lease hold;
+    EXT_TRY(hold.enter(id));
+    Volume &v=*hold.slot->volume;
+    if (v.poisoned && !closing) return io;
+    return fn(v);
+}
+template<class F> int mutate(void *id,F fn) {
+    return session(id,[&](Volume &v){
+        EXT_TRY(preflight(v));
+        Mutation tx(v);
+        EXT_TRY(fn(tx));
+        return tx.commit();
+    });
+}
+template<class F> int lookup(void *id,const char *path,F fn,bool follow=false) {
+    return session(id,[&](Volume &v){
+        Mutation tx(v);
+        Inode n;
+        Name name;
+        EXT_TRY(resolve(tx,path,n,follow,&name));
+        return fn(tx,n,name);
+    });
+}
+inline int probe(const Host *h,U32 *variant) {
+    if (!variant) return invalid;
+    *variant=0;
+    if (!ifs_fs_host_v2_valid(h) || h->volume_bytes<2048) return invalid;
+    Volume v(*h);
+    EXT_TRY(v.load());
+    *variant=2;
+    return ok;
+}
+inline int initialise(Volume &v,IfsFsVolumeInfoV2 *info) {
+    EXT_TRY(v.load());
+    const U32 state=u16(v.super+58);
+    if (state!=1) {
+        if (v.readonly()) return denied;
+        if (state!=2 || (v.roCompat&sparseSuper) || (v.compat&resizeInode) ||
+            (v.incompat&metaBg) || u32(v.super+232)) return corrupt;
+        EXT_TRY(Audit(v,true,false).run());
+        v.recovered=true;
+    }
+    Mutation tx(v);
+    Inode root;
+    EXT_TRY(root.load(tx,2));
+    if (root.type!=directory) return corrupt;
+    return v.describe(info);
+}
+inline int mount(const Host *h,void **id,IfsFsVolumeInfoV2 *info) {
+    if (!id) return invalid;
+    *id=nullptr;
+    if (!ifs_fs_host_v2_valid(h) || h->volume_bytes<2048 ||
+        !info || info->structure_bytes<sizeof(*info)) return invalid;
+    Device host(*h);
+    void *mem=host.allocate(sizeof(Volume));
+    if (!mem) return oom;
+    Volume *v=new(mem) Volume(*h);
+    Lease hold;
+    {
+        Guard lock;
+        Slot *slot=nullptr;
+        bool conflict=formatting;
+        for (auto &s:slots) {
+            if (!s.id) { slot=&s; continue; }
+            if (s.volume->host.context==h->context &&
+                (!v->readonly() || !s.volume->readonly())) conflict=true;
+        }
+        if (!conflict && slot) {
+            *slot={token(),v,true};
+            hold.slot=slot;
+        }
+    }
+    int rc=hold.slot ? initialise(*v,info) : busy;
+    if (rc) {
+        if (hold.slot) hold.forget();
+        v->~Volume();
+        host.release(v);
+        return rc;
+    }
+    *id=reinterpret_cast<void *>(hold.slot->id);
+    return ok;
+}
+inline int unmount(void *id) {
+    Lease hold;
+    EXT_TRY(hold.enter(id));
+    Volume *v=hold.slot->volume;
+    if (v->handles || v->plan) return busy;
+    if (!v->poisoned) EXT_TRY(v->flush());
+    Device host(v->host);
+    hold.forget();
+    v->~Volume();
+    host.release(v);
+    return ok;
+}
+inline int mkfs(const Host *h,U32 variant,const char *label,U32 flags) {
+    if (!ifs_fs_host_v2_valid(h)) return invalid;
+    {
+        Guard lock;
+        if (formatting) return busy;
+        for (auto &s:slots) if (s.id) return busy;
+        formatting=true;
+    }
+    Volume v(*h);
+    int rc=format(v,variant,label,flags);
+    Guard lock;
+    formatting=false;
+    return rc;
+}
+inline int enumerate(Mutation &tx,Inode &dir,U64 &cursor,U32 skip,IfsFsEntryV2 *out) {
+    if (dir.type!=directory) return invalid;
+    Directory list(tx,dir);
+    U64 pos=cursor;
+    for (;;) {
+        Record r;
+        EXT_TRY(list.next(pos,r));
+        if (r.name.dot()) continue;
+        if (skip) { --skip; continue; }
+        Inode n;
+        EXT_TRY(n.load(tx,r.ino));
+        if (r.type && r.type!=types[n.type]) return corrupt;
+        EXT_TRY(fill(out,n,r.name));
+        cursor=pos;
+        return ok;
+    }
+}
+inline int stat(void *id,const char *path,IfsFsEntryV2 *out) {
+    return lookup(id,path,[&](Mutation &,Inode &n,Name name){return fill(out,n,name);});
+}
+inline int list(void *id,const char *path,U32 index,IfsFsEntryV2 *out) {
+    return lookup(id,path,[&](Mutation &tx,Inode &n,Name){
+        U64 pos=0;
+        return enumerate(tx,n,pos,index,out);
+    },true);
+}
+inline int read(void *id,const char *path,U64 pos,void *buf,U32 bytes) {
+    return lookup(id,path,[&](Mutation &tx,Inode &n,Name){
+        return n.type==file ? BlockMapper(tx,n).read(pos,buf,bytes) : invalid;
+    },true);
+}
+inline int write(void *id,const char *path,U64 pos,const void *buf,U32 bytes) {
+    if (!buf && bytes) return invalid;
+    return session(id,[&](Volume &v){
+        if (v.readonly()) return denied;
+        if (!v.tiny()) EXT_TRY(preflight(v));
+        Mutation tx(v);
+        Inode n;
+        EXT_TRY(resolve(tx,path,n,true));
+        if (n.type!=file) return invalid;
+        if (v.tiny() && (pos>n.size() || bytes>n.size()-pos)) return unsupported;
+        EXT_TRY(BlockMapper(tx,n).write(pos,buf,bytes));
+        return bytes ? tx.commit() : ok;
+    });
+}
+inline int create(void *id,const char *path,U32 type) {
+    return mutate(id,[&](Mutation &tx){return addName(tx,path,type);});
+}
+inline int remove(void *id,const char *path) {
+    return mutate(id,[&](Mutation &tx){return unlinkName(tx,path);});
+}
+inline int rename(void *id,const char *from,const char *to) {
+    return mutate(id,[&](Mutation &tx){return renameName(tx,from,to);});
+}
+inline int truncate(void *id,const char *path,U64 bytes) {
+    return mutate(id,[&](Mutation &tx){
+        Inode n;
+        EXT_TRY(resolve(tx,path,n,true));
+        return n.type==file ? BlockMapper(tx,n).resize(bytes) : invalid;
+    });
+}
+inline int openObject(void *id,const char *path,U32 flags,void **out,bool dir) {
+    if (!out) return invalid;
+    *out=nullptr;
+    if (!ifs_fs_open_flags_valid(flags)) return invalid;
+    return session(id,[&](Volume &v){
+        if (flags&IFS_FS_OPEN_WRITE) EXT_TRY(preflight(v));
+        Mutation tx(v);
+        Inode n;
+        bool created=false;
+        int rc=resolve(tx,path,n,!(flags&IFS_FS_OPEN_EXCLUSIVE),nullptr,false,
+                       flags&IFS_FS_OPEN_NOFOLLOW);
+        if (rc==absent && (flags&IFS_FS_OPEN_CREATE)) {
+            EXT_TRY(addName(tx,path,file));
+            EXT_TRY(resolve(tx,path,n));
+            created=true;
+        } else if (rc) return rc;
+        else if (flags&IFS_FS_OPEN_EXCLUSIVE) return exists;
+        if (n.type!=(dir ? directory : file)) return invalid;
+        if (flags&IFS_FS_OPEN_WRITE) EXT_TRY(n.mutableData());
+        if (flags&IFS_FS_OPEN_TRUNCATE) EXT_TRY(BlockMapper(tx,n).resize(0));
+        void *mem=v.allocate(sizeof(Handle));
+        if (!mem) return oom;
+        if (created || (flags&IFS_FS_OPEN_TRUNCATE)) {
+            rc=tx.commit();
+            if (rc) { v.release(mem); return rc; }
+        }
+        v.handles=new(mem) Handle{v.handles,token(),n.number,u32(n.raw+100),flags,v.epoch,0,dir};
+        *out=reinterpret_cast<void *>(v.handles->id);
+        return ok;
+    });
+}
+inline int openFile(void *v,const char *p,U32 flags,void **f) {
+    return openObject(v,p,flags,f,false);
+}
+inline int openDir(void *v,const char *p,void **f) {
+    return openObject(v,p,IFS_FS_OPEN_READ,f,true);
+}
+inline int closeObject(void *id,void *key,bool dir) {
+    return session(id,[&](Volume &v){
+        for (Handle **p=&v.handles;*p;p=&(*p)->next) {
+            Handle *h=*p;
+            if (h->id!=reinterpret_cast<uintptr_t>(key) || h->isDir!=dir) continue;
+            *p=h->next;
+            v.release(h);
+            return ok;
+        }
+        return invalid;
+    },true);
+}
+inline int closeFile(void *id,void *key) { return closeObject(id,key,false); }
+inline int closeDir(void *id,void *key) { return closeObject(id,key,true); }
+template<class F> int onHandle(void *id,void *key,U32 require,F fn,bool dir=false) {
+    return session(id,[&](Volume &v){
+        for (Handle *p=v.handles;p;p=p->next) {
+            if (p->id!=reinterpret_cast<uintptr_t>(key) || p->isDir!=dir) continue;
+            if (require && !(p->flags&require)) return denied;
+            if (require==IFS_FS_OPEN_WRITE) EXT_TRY(preflight(v));
+            if (dir && p->epoch!=v.epoch) return busy;
+            Mutation tx(v);
+            Inode n;
+            EXT_TRY(n.load(tx,p->number));
+            if (u32(n.raw+100)!=p->generation) return invalid;
+            return fn(tx,n,*p);
+        }
+        return invalid;
+    });
+}
+inline int readFile(void *id,void *key,U64 pos,void *buf,U32 cap,U32 *bytes) {
+    if (!bytes) return invalid;
+    *bytes=0;
+    if (!buf && cap) return invalid;
+    return onHandle(id,key,IFS_FS_OPEN_READ,[&](Mutation &tx,Inode &n,Handle &){
+        if (pos>=n.size()) return ok;
+        U32 count=least(cap,n.size()-pos);
+        EXT_TRY(BlockMapper(tx,n).read(pos,buf,count));
+        *bytes=count;
+        return ok;
+    });
+}
+inline int writeFile(void *id,void *key,U64 pos,const void *buf,U32 len,U32 *bytes) {
+    if (!bytes) return invalid;
+    *bytes=0;
+    if (!buf && len) return invalid;
+    return onHandle(id,key,IFS_FS_OPEN_WRITE,[&](Mutation &tx,Inode &n,Handle &){
+        EXT_TRY(BlockMapper(tx,n).write(pos,buf,len));
+        if (len) EXT_TRY(tx.commit());
+        *bytes=len;
+        return ok;
+    });
+}
+inline int resizeFile(void *id,void *key,U64 length) {
+    return onHandle(id,key,IFS_FS_OPEN_WRITE,[&](Mutation &tx,Inode &n,Handle &){
+        EXT_TRY(BlockMapper(tx,n).resize(length));
+        return tx.commit();
+    });
+}
+inline int syncFile(void *id,void *key,U32 flags) {
+    if (flags&~IFS_FS_SYNC_ALL) return invalid;
+    return onHandle(id,key,0,[](Mutation &tx,Inode &,Handle &){return tx.v.flush();});
+}
+inline int nextDir(void *id,void *key,IfsFsEntryV2 *out) {
+    return onHandle(id,key,IFS_FS_OPEN_READ,[&](Mutation &tx,Inode &n,Handle &h){
+        return enumerate(tx,n,h.cursor,0,out);
+    },true);
+}
+} // namespace ext2
+

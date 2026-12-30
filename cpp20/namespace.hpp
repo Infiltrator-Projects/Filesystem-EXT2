@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include "attributes.hpp"
+namespace ext2 {
+struct Handle {
+    Handle *next;
+    uintptr_t id;
+    U32 number,generation,flags,epoch;
+    U64 cursor;
+    bool isDir;
+};
+inline bool inUse(const Volume &v,U32 n) {
+    for (auto *f=v.handles; f; f=f->next) if (f->number==n) return true;
+    return false;
+}
+
+inline int addName(Mutation &tx,const char *path,U32 type,
+                   const char *target=nullptr,Inode *alias=nullptr) {
+    if (!type || type>socket || (type==link && !target && !alias)) return invalid;
+    Volume &v=tx.v;
+    Inode parent,child;
+    Name name;
+    EXT_TRY(resolve(tx,path,parent,false,&name,true));
+    Directory dir(tx,parent);
+    Record entry;
+    int rc=dir.find(name,entry);
+    if (rc!=absent) return rc ? rc : exists;
+    if (alias) {
+        if (alias->type==directory || (alias->flags()&protectedFlags)) return denied;
+        EXT_TRY(alias->changeLinks(1));
+        alias->touch(v,false);
+        return dir.insert(name,*alias);
+    }
+    U32 ino;
+    EXT_TRY(Allocator(tx).reserve(true,(parent.number-1)/v.ipg,ino,type==directory));
+    EXT_TRY(child.load(tx,ino,true));
+    Byte *p=child.raw;
+    U32 generation=u32(p+100)+1;
+    memset(p,0,v.inodeBytes);
+    child.type=type;
+    U32 mode=type==directory ? 0755 : type==link ? 0777 : type==file ? 0644 : 0600;
+    if (u16(parent.raw)&02000) {
+        put16(p+24,u16(parent.raw+24));
+        put16(p+122,u16(parent.raw+122));
+        if (type==directory) mode|=02000;
+    }
+    put16(p,modes[type]|mode);
+    put32(p+8,v.now());
+    put16(p+26,type==directory ? 2 : 1);
+    put32(p+100,generation);
+    BlockMapper map(tx,child);
+    if (type==directory) {
+        EXT_TRY(parent.changeLinks(1));
+        Page *data;
+        EXT_TRY(map.block(0,data,true));
+        Record::write(v,data->bytes(),12,ino,directory,{".",1});
+        Record::write(v,data->bytes()+12,v.bs-12,parent.number,directory,{"..",2});
+        child.length(v.bs);
+    } else if (type==link) {
+        U32 n=strnlen(target,v.bs);
+        if (!n || n>=v.bs) return invalid;
+        if (n<60) { memcpy(p+40,target,n); child.length(n); }
+        else EXT_TRY(map.write(0,target,n));
+    }
+    EXT_TRY(Attributes(tx,child).inherit(parent));
+    child.touch(v,true);
+    return dir.insert(name,child);
+}
+
+// A last unlink and all its reclamation live in the SAME write set. No
+// truncate, independent flush or intermediate clean superblock is allowed.
+inline int detach(Mutation &tx,Inode &parent,Inode &victim) {
+    if (victim.number<tx.v.firstInode || (victim.flags()&protectedFlags)) return denied;
+    if (victim.type!=directory && victim.links()>1) {
+        EXT_TRY(victim.changeLinks(-1));
+        victim.touch(tx.v,false);
+        return ok;
+    }
+    if (inUse(tx.v,victim.number)) return busy;
+    if (victim.type==directory) {
+        EXT_TRY(Directory(tx,victim).empty(parent.number));
+        EXT_TRY(parent.changeLinks(-1));
+    }
+    if (victim.type<=link && !victim.fastLink(tx.v))
+        EXT_TRY(BlockMapper(tx,victim).resize(0));
+    EXT_TRY(Attributes(tx,victim).drop());
+    if (victim.sectors()) return corrupt;
+    U32 generation=u32(victim.raw+100);
+    memset(victim.raw,0,tx.v.inodeBytes);
+    put32(victim.raw+20,tx.v.now());
+    put32(victim.raw+100,generation);
+    victim.table->kind=Kind::retire;
+    return Allocator(tx).freeInode(victim.number,victim.type==directory);
+}
+
+inline int unlinkName(Mutation &tx,const char *path) {
+    Inode parent,child;
+    Name leaf;
+    EXT_TRY(resolve(tx,path,parent,false,&leaf,true));
+    Directory dir(tx,parent);
+    EXT_TRY(dir.lookup(leaf,child));
+    EXT_TRY(dir.erase(leaf,child.number));
+    return detach(tx,parent,child);
+}
+
+inline int renameName(Mutation &tx,const char *from,const char *to) {
+    Name oldName,newName;
+    Inode oldParent,newParent,src,victim;
+    EXT_TRY(resolve(tx,from,oldParent,false,&oldName,true));
+    EXT_TRY(resolve(tx,to,newParent,false,&newName,true));
+    Directory source(tx,oldParent),dest(tx,newParent);
+    EXT_TRY(source.lookup(oldName,src));
+    if (src.number<tx.v.firstInode || (src.flags()&protectedFlags)) return denied;
+    bool moving=src.type==directory && oldParent.number!=newParent.number;
+    if (moving) {
+        Inode dir=newParent;
+        for (U32 depth=0;dir.number!=2;++depth) {
+            if (dir.number==src.number) return invalid;
+            if (depth>=tx.v.inodes) return corrupt;
+            Inode up;
+            EXT_TRY(Directory(tx,dir).lookup({"..",2},up));
+            dir=up;
+        }
+    }
+    int rc=dest.lookup(newName,victim);
+    if (rc==ok) {
+        if (victim.number==src.number) return ok;
+        if ((victim.type==directory)!=(src.type==directory)) return invalid;
+        EXT_TRY(dest.replace(newName,victim.number,src));
+        EXT_TRY(detach(tx,newParent,victim));
+    } else if (rc==absent) {
+        EXT_TRY(dest.insert(newName,src));
+    } else return rc;
+    EXT_TRY(source.erase(oldName,src.number));
+    if (moving) {
+        EXT_TRY(Directory(tx,src).replace({"..",2},oldParent.number,newParent));
+        EXT_TRY(oldParent.changeLinks(-1));
+        EXT_TRY(newParent.changeLinks(1));
+    }
+    src.touch(tx.v,false);
+    return ok;
+}
+} // namespace ext2

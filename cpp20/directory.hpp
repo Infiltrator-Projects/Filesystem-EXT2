@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include "inode.hpp"
+namespace ext2 {
+struct Name {
+    const char *p{};
+    U32 len{};
+    bool is(const char *s) const { return strlen(s)==len && !memcmp(p,s,len); }
+    bool dot() const { return is(".") || is(".."); }
+};
+struct Record {
+    Byte *raw{};
+    Name name{};
+    U32 ino{},span{},type{};
+    Page *page{};
+    int parse(Volume &v, Page *p, U32 pos) {
+        if (pos%4 || pos+8>v.bs) return corrupt;
+        page=p;
+        raw=p->bytes()+pos;
+        ino=u32(raw);
+        span=u16(raw+4);
+        if (v.bs==65536 && span==65535) span=65536;
+        U32 n=(v.incompat&fileType) ? raw[6] : u16(raw+6);
+        type=(v.incompat&fileType) ? raw[7] : 0;
+        if (span<8 || span%4 || span>v.bs-pos || ino>v.inodes ||
+            n>255 || align4(8+n)>span) return corrupt;
+        name={reinterpret_cast<char *>(raw+8),n};
+        if (ino && (!n || type>7 || memchr(name.p,0,n) || memchr(name.p,'/',n))) return corrupt;
+        return ok;
+    }
+    static void write(const Volume &v,Byte *p,U32 space,U32 ino,U32 type,Name name) {
+        memset(p,0,space);
+        put32(p,ino);
+        put16(p+4,space==65536 ? 65535 : space);
+        p[6]=name.len;
+        if (v.incompat&fileType) p[7]=types[type];
+        memcpy(p+8,name.p,name.len);
+    }
+};
+
+class Directory {
+    Mutation &tx;
+    Volume &v;
+    Inode &dir;
+    BlockMapper mapper;
+    void changed(Page *page) {
+        // As in the classic linear EXT2 writer, drop the optional index
+        // flag on mutation. Interior index blocks have unused dirents.
+        put32(dir.raw+32,dir.flags() & ~indexed);
+        dir.touch(v,true);
+        if (page->kind!=Kind::payload) page->kind=Kind::directory;
+    }
+public:
+    Directory(Mutation &m,Inode &d):tx(m),v(m.v),dir(d),mapper(m,d) {}
+    int next(U64 &cursor,Record &entry,bool includeEmpty=false) {
+        if (dir.type!=directory) return invalid;
+        while (cursor<dir.size()) {
+            Page *page;
+            EXT_TRY(mapper.block(cursor/v.bs,page));
+            if (!page) return corrupt;
+            EXT_TRY(entry.parse(v,page,cursor%v.bs));
+            cursor+=entry.span;
+            if (entry.ino || includeEmpty) return ok;
+        }
+        return done;
+    }
+    int find(Name name,Record &entry) {
+        U64 pos=0;
+        for (;;) {
+            int rc=next(pos,entry);
+            if (rc) return rc==done ? absent : rc;
+            if (name.len==entry.name.len && !memcmp(name.p,entry.name.p,name.len)) return ok;
+        }
+    }
+    int lookup(Name name,Inode &child) {
+        Record r;
+        EXT_TRY(find(name,r));
+        EXT_TRY(child.load(tx,r.ino));
+        if (r.type && r.type!=types[child.type]) return corrupt;
+        return ok;
+    }
+    int insert(Name name,const Inode &child) {
+        EXT_TRY(dir.mutableData());
+        U64 pos=0;
+        U32 need=align4(8+name.len);
+        Record r;
+        for (;;) {
+            int rc=next(pos,r,true);
+            if (rc==done) break;
+            if (rc) return rc;
+            U32 used=r.ino ? align4(8+r.name.len) : 0;
+            if (r.span-used<need) continue;
+            if (used) put16(r.raw+4,used);
+            Record::write(v,r.raw+used,r.span-used,child.number,child.type,name);
+            changed(r.page);
+            return ok;
+        }
+        if (dir.size()>UINT32_MAX-v.bs) return full;
+        Page *page;
+        EXT_TRY(mapper.block(dir.size()/v.bs,page,true));
+        Record::write(v,page->bytes(),v.bs,child.number,child.type,name);
+        dir.length(dir.size()+v.bs);
+        changed(page);
+        return ok;
+    }
+    int replace(Name name,U32 expected,const Inode &child) {
+        EXT_TRY(dir.mutableData());
+        if (dir.flags() & appendOnly) return denied;
+        Record r;
+        EXT_TRY(find(name,r));
+        if (r.ino!=expected) return corrupt;
+        put32(r.raw,child.number);
+        if (v.incompat&fileType) r.raw[7]=types[child.type];
+        changed(r.page);
+        return ok;
+    }
+    int erase(Name name,U32 expected) {
+        EXT_TRY(dir.mutableData());
+        if (dir.flags() & appendOnly) return denied;
+        Record r,prev;
+        U64 pos=0;
+        for (;;) {
+            int rc=next(pos,r,true);
+            if (rc) return rc==done ? absent : rc;
+            if (r.ino==expected && r.name.len==name.len && !memcmp(r.name.p,name.p,name.len)) {
+                memset(r.raw,0,r.span);
+                U32 length=r.span;
+                Byte *start=r.raw;
+                if (prev.page==r.page) { start=prev.raw; length+=prev.span; }
+                put16(start+4,length==65536 ? 65535 : length);
+                changed(r.page);
+                return ok;
+            }
+            prev=r;
+        }
+    }
+    int empty(U32 parent) {
+        U64 pos=0; Record r;
+        unsigned self=0,up=0;
+        for (;;) {
+            int rc=next(pos,r);
+            if (rc==done) break;
+            if (rc) return rc;
+            if (r.name.is(".") && r.ino==dir.number) ++self;
+            else if (r.name.is("..") && r.ino==parent) ++up;
+            else return busy;
+        }
+        return self==1 && up==1 && dir.links()==2 ? ok : corrupt;
+    }
+};
+
+inline int readLink(Mutation &tx,Inode &n,char *out,U32 cap,U32 *bytes) {
+    if (n.type!=link || !bytes || !out) return invalid;
+    *bytes=0;
+    if (n.size()>cap) return full;
+    if (n.fastLink(tx.v)) memcpy(out,n.raw+40,n.size());
+    else EXT_TRY(BlockMapper(tx,n).read(0,out,n.size()));
+    if (memchr(out,0,n.size())) return corrupt;
+    *bytes=n.size();
+    return ok;
+}
+
+// Iterative traversal keeps the firmware stack bounded. Relative symlinks
+// start at their containing directory. An absolute target resets to inode 2.
+inline int resolve(Mutation &tx,const char *path,Inode &result,bool follow=false,
+                   Name *leaf=nullptr,bool parent=false,bool noLinks=false) {
+    if (!path || path[0]!='/' || strnlen(path,4096)>=4096) return invalid;
+    Inode current;
+    EXT_TRY(current.load(tx,2));
+    if (current.type!=directory) return corrupt;
+    if (!path[1]) {
+        if (parent) return invalid;
+        if (leaf) *leaf={"/",1};
+        result=current;
+        return ok;
+    }
+    Buffer<> work(tx.v,8192);
+    if (!work) return oom;
+    const char *p=path+1;
+    unsigned hops=0;
+    while (*p) {
+        const char *start=p;
+        while (*p && *p!='/') ++p;
+        Name name{start,U32(p-start)};
+        if (!name.len || name.len>255 || (*p && !p[1])) return invalid;
+        bool last=!*p;
+        if (current.type!=directory) return absent;
+        if (parent && last) {
+            if (name.dot()) return invalid;
+            *leaf={strrchr(path,'/')+1,name.len};
+            result=current;
+            return ok;
+        }
+        if (name.is(".") || (current.number==2 && name.is(".."))) {
+            if (!last) ++p;
+            continue;
+        }
+        Inode child;
+        EXT_TRY(Directory(tx,current).lookup(name,child));
+        if (child.type==link && noLinks) return denied;
+        if (child.type==link && (!last || follow)) {
+            if (++hops>40 || child.size()+strlen(p)>=4096) return invalid;
+            char *target=reinterpret_cast<char *>(work.get())+4096*(hops&1);
+            U32 bytes;
+            EXT_TRY(readLink(tx,child,target,4095,&bytes));
+            memcpy(target+bytes,p,strlen(p)+1);
+            p=target;
+            if (*p=='/') { EXT_TRY(current.load(tx,2)); ++p; }
+            continue;
+        }
+        current=child;
+        if (!last) ++p;
+    }
+    if (parent) return invalid;
+    if (leaf) {
+        const char *name=strrchr(path,'/')+1;
+        *leaf={name,U32(strlen(name))};
+    }
+    result=current;
+    return ok;
+}
+inline int fill(IfsFsEntryV2 *out,const Inode &n,Name name) {
+    if (!out || out->structure_bytes<sizeof(*out) || !out->name) return invalid;
+    if (name.len>=out->name_capacity) return full;
+    memcpy(out->name,name.p,name.len);
+    out->name[name.len]=0;
+    out->name_bytes=name.len;
+    out->size_bytes=n.size();
+    out->attributes=u16(n.raw);
+    out->type=n.type;
+    return ok;
+}
+} // namespace ext2
