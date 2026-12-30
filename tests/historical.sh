@@ -43,15 +43,20 @@ for mod in virtio virtio_ring virtio_pci virtio_blk mbcache ext2; do
     if [ -f /mods/$mod.ko ]; then /sbin/insmod /mods/$mod.ko; fi
 done
 $b sleep 1
-for disk in vda vdb; do
+for disk in vda vdb vdc vdd vde vdf; do
     id=$($b cat /sys/block/$disk/dev)
     $b mknod /dev/$disk b ${id%:*} ${id#*:}
 done
 if $b grep -q ext2return /proc/cmdline; then
-    for disk in vda vdb; do
+    # Only vde has a deliberately damaged free-block summary on this pass.
+    rc=0
+    /sbin/e2fsck -fy /dev/vde || rc=$?
+    test "$rc" = 1
+    echo HISTORICAL_COUNTER_REPAIR_PASS
+    for disk in vda vdb vdc vdd vde vdf; do
         /sbin/e2fsck -fn /dev/$disk
         $b mount -t ext2 /dev/$disk /mnt
-        test "$($b cat /mnt/soft)" = CXX20-2.6.32
+        test "$($b cat /mnt/guestsoft)" = CXX20-2.6.32
         test "$($b cat /mnt/guest/alias)" = CXX20-2.6.32
         test "$($b cat /mnt/shortcut)" = branch
         echo verified > /mnt/confirmation
@@ -64,8 +69,18 @@ if $b grep -q ext2return /proc/cmdline; then
     exit
 fi
 /sbin/mke2fs -F -t ext2 -r 0 -O none -I 128 -b 1024 /dev/vdb
-for disk in vda vdb; do
+/sbin/mke2fs -F -t ext2 -r 1 -O sparse_super,filetype,large_file,ext_attr -I 128 -b 2048 /dev/vde
+/sbin/mke2fs -F -t ext2 -r 1 -O sparse_super,filetype,large_file,ext_attr -I 256 -b 4096 /dev/vdf
+for disk in vda vdb vdc vdd vde vdf; do
     $b mount -t ext2 /dev/$disk /mnt
+    if [ "$disk" = vdc ] || [ "$disk" = vdd ]; then
+        $b mkdir -p /mnt/lost+found
+        test "$($b cat /mnt/soft)" = data
+        test -p /mnt/fifo
+        test -c /mnt/ch
+        test -b /mnt/blk
+        test "$($b dd if=/mnt/sparse bs=1 skip=5 count=1 2>/dev/null)" = m
+    fi
     if [ "$disk" = vda ]; then
         # v2 format starts empty. This e2fsck expects a recovery directory.
         $b mkdir -p /mnt/lost+found
@@ -74,14 +89,14 @@ for disk in vda vdb; do
     fi
     echo linux-2.6.32 > /mnt/original
     $b ln /mnt/original /mnt/alias
-    $b ln -s original /mnt/soft
+    $b ln -s original /mnt/guestsoft
     $b mkdir /mnt/guest
     $b mv /mnt/alias /mnt/guest/alias
     $b sync
     $b umount /mnt
     /sbin/e2fsck -fn /dev/$disk
     $b mount -t ext2 /dev/$disk /mnt
-    test "$($b cat /mnt/soft)" = linux-2.6.32
+    test "$($b cat /mnt/guestsoft)" = linux-2.6.32
     test "$($b cat /mnt/guest/alias)" = linux-2.6.32
     $b umount /mnt
 done
@@ -91,27 +106,42 @@ GUEST
 chmod +x ram/init
 (cd ram && find . -print0 | cpio --null --quiet -o -H newc --owner=0:0 | gzip -1) > initrd
 "$build/ext2-native-format-test" provider.img 64 512
-truncate -s 32M native.img
+"$build/ext2-variants" provider1.img 0 1024 128 0
+"$build/ext2-variants" provider2.img 1 2048 256 1
+truncate -s 32M native.img native2.img native4.img
+images=(provider.img native.img provider1.img provider2.img native2.img native4.img)
+disks=()
+for f in "${images[@]}"; do disks+=(-drive "file=$f,format=raw,if=virtio"); done
 boot_guest() {
 timeout 120 qemu-system-x86_64 -M pc,accel=tcg -m 384 -cpu qemu64 -display none \
     -nodefaults -nic none -no-reboot -serial "file:guest.log" -monitor none \
     -kernel guest/boot/vmlinuz-* -initrd initrd -append "console=ttyS0 rdinit=/init panic=1 $1" \
-    -drive file=provider.img,format=raw,if=virtio -drive file=native.img,format=raw,if=virtio || { tail -100 guest.log; exit 1; }
-tail -80 guest.log
+    "${disks[@]}" || { tail -150 guest.log; exit 1; }
+tail -150 guest.log
 }
 boot_guest first
 grep -q '^HISTORICAL_EXT2_PASS' guest.log
-for image in provider.img native.img; do
+for image in "${images[@]}"; do
     e2fsck -fn "$image"
     test "$(debugfs -R 'cat /guest/alias' "$image" 2>/dev/null)" = linux-2.6.32
 done
-for image in provider.img native.img; do
+for image in "${images[@]}"; do
     "$build/ext2-variants" guest "$image"
     e2fsck -fn "$image"
 done
+# Prove native repair on one disposable copy after a clean exchange.
+python3 - <<'DAMAGE'
+from struct import pack, unpack
+with open("native2.img","r+b") as image:
+    image.seek(1024+12)
+    free,=unpack("<I",image.read(4))
+    image.seek(1024+12)
+    image.write(pack("<I",free-1))
+DAMAGE
 boot_guest ext2return
+grep -q '^HISTORICAL_COUNTER_REPAIR_PASS' guest.log
 grep -q '^HISTORICAL_RETURN_PASS' guest.log
-for image in provider.img native.img; do
+for image in "${images[@]}"; do
     e2fsck -fn "$image"
     test "$(debugfs -R 'cat /confirmation' "$image" 2>/dev/null)" = verified
 done

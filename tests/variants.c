@@ -69,7 +69,7 @@ static void external(const char *path,int guest) {
     }
     if(guest==1) {
         read_back("/guest/alias",0,"linux-2.6.32\n",13);
-        read_back("/soft",0,"linux-2.6.32\n",13);
+        read_back("/guestsoft",0,"linux-2.6.32\n",13);
         OK(core->write(v,"/guest/alias",0,"CXX20",5));
         read_back("/original",0,"CXX20-2.6.32\n",13);
     } else {
@@ -82,7 +82,7 @@ static void external(const char *path,int guest) {
     OK(meta->symlink(v,"/shortcut","second"));
     reopen();
     read_back("/shortcut",0,"branch",6);
-    if(guest==1) read_back("/soft",0,"CXX20-2.6.32\n",13);
+    if(guest==1) read_back("/guestsoft",0,"CXX20-2.6.32\n",13);
     else read_back("/seed",0,"driver",6);
     finish();
     printf("EXTERNAL_PASS %s block=%u\n",path,info.block_bytes);

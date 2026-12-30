@@ -36,3 +36,23 @@ jobs:
         run: |
           sudo apt-get install -y --no-install-recommends qemu-system-x86 seabios cpio
           bash tests/historical.sh build/cmake
+      - uses: actions/checkout@v4
+        with:
+          ref: 965cddd9a22ffb22b05b087a7d513674432fc68d
+          path: .baseline
+          persist-credentials: false
+      - name: Run the same behavioural comparison against pinned main and this commit
+        run: |
+          common="$PWD/build/cmake/_deps/infiltratr_common-src"
+          cmake -S .baseline -B .baseline/out -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+              -DFETCHCONTENT_SOURCE_DIR_INFILTRATR_COMMON="$common"
+          cmake --build .baseline/out --target ext-ext2-driver --parallel 2
+          export LD_LIBRARY_PATH="$PWD/.baseline/out"
+          ldd build/cmake/ext2-compare | grep -F "$LD_LIBRARY_PATH/EXT2.so"
+          build/cmake/ext2-compare --observe
+          export LD_LIBRARY_PATH="$PWD/build/cmake"
+          ldd build/cmake/ext2-compare | grep -F "$LD_LIBRARY_PATH/EXT2.so"
+          build/cmake/ext2-compare
+          size .baseline/out/EXT2.so build/cmake/EXT2.so
+      - name: Hosted address, leak and undefined behaviour checks
+        run: bash tests/sanitizers.sh build/cmake/_deps/infiltratr_common-src/include
