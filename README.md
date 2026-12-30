@@ -1,8 +1,12 @@
 # Filesystem-EXT2
 
+**COMPLETE · Linux EXT2 revisions 0 and 1 · [v1.0.35](https://github.com/Infiltrator-Projects/Filesystem-EXT2/releases/tag/v1.0.35) · 30 December 2026**
+
+Both builds passed [all 33 tests](https://github.com/Infiltrator-Projects/Filesystem-EXT2/actions/runs/52725253906). Linux 2.6.32 accepted all ten exchanged disks. The [beta APT check](https://github.com/Infiltrator-Projects/Infiltrator-Repository/actions/runs/52725610170) verified the live package against the release. See [qualification and limits](#6-qualification-and-limitations) for the tested platforms and block sizes.
+
 ## Mandatory original operating-system compatibility
 
-**Modern implementation; original filesystem behaviour; complete native compatibility.** This is a binding engineering requirement for this provider, not a claim that qualification is already complete.
+Every change must preserve the original filesystem behaviour and meet the following compatibility requirements.
 
 - The authoritative target is the original on-disk format and the original operating system(s) for each supported historical version and variant. Use original specifications, manuals, reference implementations and observed original-system behaviour; a modern driver or utility is an independent oracle, not a substitute for the original system.
 - Media created or modified by the Common V2 provider must be recognised and usable by the original system, and original-system media must be usable by the provider. Verify bidirectional creation, reading, writing, modification, remounting and native checking/repair wherever applicable. For non-file formats, apply the equivalent native lifecycle and semantics.
