@@ -40,6 +40,19 @@ for block in 1024 2048 4096; do
         rm native.img
     done
 done
+# Inode 1 owns all of these blocks, plus the single- and double-indirect
+# pages used to name them. e2fsprogs excludes the index pages from i_blocks.
+seq 4096 4380 > defects
+truncate -s 36M bad.img
+mke2fs -q -F -t ext2 -b 1024 -I 128 -l defects bad.img
+debugfs -w -R 'write payload /seed' bad.img
+"$testbin" native bad.img
+e2fsck -fn bad.img
+dumpe2fs -b bad.img > recorded
+cmp defects recorded
+test "$(debugfs -R 'cat /seed' bad.img 2>/dev/null)" = driver
+echo BAD_BLOCKS_INDIRECT_PASS
+rm bad.img
 for block in 8192 16384 32768 65536; do
     "$testbin" wide wide.img "$block"
     e2fsck -fn wide.img

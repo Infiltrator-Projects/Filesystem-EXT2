@@ -26,9 +26,11 @@ class Audit {
     }
     int tree(U32 n,U32 depth,U64 span,U64 need,U32 &count,bool allowHoles,bool bad=false) {
         if (!n) return need && !allowHoles ? corrupt : ok;
-        if (!need && !bad) return corrupt;
+        if (!need) return corrupt;
         EXT_TRY(claim(n));
-        ++count;
+        // ext2fs_update_bb_inode includes only defective leaf blocks in
+        // i_blocks. The index pages still have to be reserved and checked.
+        if (!bad || !depth) ++count;
         if (!depth) return scrub && !bad ? v.read(v.offset(n),data.get(),v.bs) : ok;
         Page *p;
         EXT_TRY(tx.page(n,p));
@@ -55,12 +57,12 @@ class Audit {
             ++count;
         }
         if (n.type<character && !n.fastLink(v)) {
-            U64 left=ceilDiv(n.size(),v.bs),span=1;
+            U64 left=bad ? U64(n.sectors())/(v.bs/512) : ceilDiv(n.size(),v.bs),span=1;
             for (U32 i=0;i<15;++i) {
                 if (i>=12) span*=v.bs/4;
                 U64 need=least(span,left);
                 EXT_TRY(tree(u32(n.raw+40+4*i),i>=12 ? i-11 : 0,span,need,count,
-                             n.type!=directory,bad));
+                             n.type!=directory && !bad,bad));
                 left-=need;
             }
             if (left) return corrupt;
@@ -82,7 +84,9 @@ class Audit {
         Inode bad;
         EXT_TRY(bad.load(tx,1,true));
         bad.type=file;
-        if (bad.sectors()) EXT_TRY(inspect(bad,true));
+        if (bad.ea() || bad.sectors()%(v.bs/512) ||
+            u32(bad.raw+4)!=U32(U64(bad.sectors())*512)) return corrupt;
+        EXT_TRY(inspect(bad,true));
         // Do not reclaim data attached to a reserved inode with semantics
         // this volume has not negotiated (boot loader, journal, etc.).
         for (U32 k=3;k<v.firstInode;++k) {

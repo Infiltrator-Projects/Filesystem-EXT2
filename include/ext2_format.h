@@ -32,6 +32,8 @@ typedef struct {
 #define IFS_EXT2_UPGRADE_REV0   0x10u
 #define IFS_EXT2_RECONNECT      0x20u
 #define IFS_EXT2_RESTORE_PRIMARY 0x40u
+#define IFS_EXT2_NO_UID32       0x80u
+#define IFS_EXT2_SYSVGROUPS    0x100u
 typedef struct {
     uint32_t flags;
     uint32_t uid, gid;

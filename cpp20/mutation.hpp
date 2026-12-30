@@ -139,6 +139,22 @@ public:
         if (v.cancelled()) return busy;
         Buffer<> scratch(v,v.bs);
         if (!scratch) return oom;
+        // A revision upgrade or first large file / EA changes the way
+        // existing inodes are interpreted. Replicas must retain this change
+        // across recovery even though their free counts normally lag.
+        if (!v.alternate && (v.revision!=u32(sb+76) || v.compat!=u32(sb+92) ||
+                             v.roCompat!=u32(sb+100))) {
+            for (U32 g=1;g<v.groups;++g) if (v.hasSuper(g)) {
+                Page *copy;
+                EXT_TRY(page(v.start(g),copy));
+                Byte *p=copy->bytes();
+                if (u16(p+56)!=0xef53 || u32(p+4)!=v.blocks ||
+                    (v.revision && memcmp(p+104,sb+104,16))) return corrupt;
+                memcpy(p,sb,1024);
+                put16(p+90,g);
+                copy->kind=Kind::summary;
+            }
+        }
         // The backup is the source for restoration. Undo must re-create
         // exactly the primary bytes present before the attempt, even if bad.
         if (v.alternate) EXT_TRY(v.read(1024,saved,1024));

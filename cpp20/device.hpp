@@ -195,11 +195,22 @@ struct Volume final : Device, Geometry {
         if (bytes==sizeof(IfsExt2FormatOptions) || bytes==sizeof(IfsExt2LayoutOptions)) return ok;
         if (bytes!=sizeof(policy)) return invalid;
         memcpy(&policy,data,sizeof(policy));
-        if (policy.flags & ~127u || policy.umask & ~0777u ||
+        if (policy.flags & ~511u || policy.umask & ~0777u ||
+            ((policy.flags&IFS_EXT2_GRPID) && (policy.flags&IFS_EXT2_SYSVGROUPS)) ||
             ((policy.flags&IFS_EXT2_RESTORE_PRIMARY) && (!policy.superblock_1k || readonly())) ||
             ((policy.flags&IFS_EXT2_NOATIME) && (policy.flags&IFS_EXT2_STRICTATIME)))
             return invalid;
         return ok;
+    }
+    U32 readId(const Byte *low,const Byte *high) const {
+        return u16(low) | (policy.flags&IFS_EXT2_NO_UID32 ? 0 : u16(high)<<16);
+    }
+    void writeId(Byte *low,Byte *high,U32 id) const {
+        // fs_high2lowuid/gid use the Linux overflow identity for a value
+        // that cannot be represented by a legacy 16-bit inode owner.
+        if ((policy.flags & IFS_EXT2_NO_UID32) && id>65535) id=65534;
+        put16(low,id);
+        put16(high,id>>16);
     }
     bool privilegedBlocks() const {
         return !policy.uid || policy.uid==u16(super+80) ||
@@ -224,6 +235,10 @@ struct Volume final : Device, Geometry {
         if (pos>host.volume_bytes-1024) return invalid;
         EXT_TRY(read(pos,super,sizeof(super)));
         EXT_TRY(decode(super,host.volume_bytes,!readonly()));
+        // s_default_mount_opts appeared with the dynamic superblock.
+        U32 defaults=revision ? u32(super+256) : 0;
+        if ((defaults&2) && !(policy.flags&IFS_EXT2_SYSVGROUPS)) policy.flags|=IFS_EXT2_GRPID;
+        if (defaults&16) policy.flags|=IFS_EXT2_NO_UID32;
         if (!policy.superblock_1k) return ok;
         if (pos%bs || pos/bs>=blocks || pos/bs<=first) return invalid;
         U32 group=groupOf(pos/bs);
@@ -235,12 +250,14 @@ struct Volume final : Device, Geometry {
             EXT_TRY(read(1024,primary,1024));
             // An older replica of a differently sized or upgraded volume
             // cannot authorise rolling that volume back to another geometry.
-            if (u16(primary+56)==0xef53 &&
-                (u32(primary+4)!=blocks || u32(primary+76)!=revision ||
+            bool blank=true;
+            for (Byte b:primary) if (b) { blank=false; break; }
+            if (!blank &&
+                (u32(primary)!=inodes || u32(primary+4)!=blocks || u32(primary+76)!=revision ||
                  u32(primary+32)!=bpg || u32(primary+40)!=ipg ||
                  u32(primary+24)!=u32(super+24) ||
-                 (revision && memcmp(primary+88,super+88,2)) ||
-                 memcmp(primary+92,super+92,28))) return corrupt;
+                 (revision && (memcmp(primary+88,super+88,2) ||
+                               memcmp(primary+92,super+92,28))))) return corrupt;
         }
         alternate=group;
         return ok;

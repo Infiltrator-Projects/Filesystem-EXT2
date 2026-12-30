@@ -7,10 +7,10 @@ constexpr int64_t second=1000000000;
 inline int64_t timestamp(const Byte *p) { return second*int32_t(u32(p)); }
 inline int getMetadata(void *id,const char *path,IfsFsMetadataV2 *out) {
     if (!out || out->structure_bytes<sizeof(*out)) return invalid;
-    return lookup(id,path,[&](Mutation &,Inode &n,Name){
+    return lookup(id,path,[&](Mutation &tx,Inode &n,Name){
         Byte *p=n.raw;
         *out={sizeof(*out),fields,0,timestamp(p+16),timestamp(p+8),timestamp(p+12),
-            u16(p),u16(p+2)|(u16(p+120)<<16),u16(p+24)|(u16(p+122)<<16),n.flags()};
+            u16(p),tx.v.readId(p+2,p+120),tx.v.readId(p+24,p+122),n.flags()};
         return ok;
     });
 }
@@ -30,8 +30,8 @@ inline int setMetadata(void *id,const char *path,const IfsFsMetadataV2 *in) {
             put32(p+32,(n.flags() & ~userFlags)|value);
         }
         if (mask&IFS_FS_METADATA_MODE) EXT_TRY(Attributes(tx,n).changeMode(in->mode));
-        if (mask&IFS_FS_METADATA_OWNER) { put16(p+2,in->owner); put16(p+120,in->owner>>16); }
-        if (mask&IFS_FS_METADATA_GROUP) { put16(p+24,in->group); put16(p+122,in->group>>16); }
+        if (mask&IFS_FS_METADATA_OWNER) tx.v.writeId(p+2,p+120,in->owner);
+        if (mask&IFS_FS_METADATA_GROUP) tx.v.writeId(p+24,p+122,in->group);
         n.dirty();
         auto time=[&](U32 offset,int64_t ns) {
             // Native EXT2 stores signed seconds. Round down before the epoch.

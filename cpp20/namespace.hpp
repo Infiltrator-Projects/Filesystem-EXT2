@@ -25,11 +25,10 @@ inline int addAt(Mutation &tx,Inode &parent,Name name,U32 type,
     memset(p,0,v.inodeBytes);
     child.type=type;
     U32 mode=type==directory || type==link ? 0777 : type==file ? 0666 : 0600;
-    put16(p+2,v.policy.uid); put16(p+120,v.policy.uid>>16);
-    put16(p+24,v.policy.gid); put16(p+122,v.policy.gid>>16);
+    v.writeId(p+2,p+120,v.policy.uid);
+    v.writeId(p+24,p+122,v.policy.gid);
     if ((v.policy.flags & IFS_EXT2_GRPID) || (u16(parent.raw)&02000)) {
-        put16(p+24,u16(parent.raw+24));
-        put16(p+122,u16(parent.raw+122));
+        v.writeId(p+24,p+122,v.readId(parent.raw+24,parent.raw+122));
         if (type==directory && (u16(parent.raw)&02000)) mode|=02000;
     }
     put16(p,modes[type]|mode);

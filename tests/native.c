@@ -76,9 +76,12 @@ static void metadata(const char *path) {
     CHECK(core->write(v,"/data",last,"big",3)==IFS_FS_IO_ERROR);
     image.fail_flush=0;
     CHECK(get(1024+76,4)==0 && get(1024+100,4)==0);
+    CHECK(get(8193*1024+76,4)==0 && get(8193*1024+100,4)==0);
     OK(core->write(v,"/data",last,"big",3));
     clean();
     CHECK(get(1024+76,4)==1 && (get(1024+100,4)&2));
+    CHECK(get(8193*1024+76,4)==1 && (get(8193*1024+100,4)&2));
+    CHECK(get(8193*1024+90,2)==1);
     mount_volume();
     m.mask=IFS_FS_METADATA_MODIFIED|IFS_FS_METADATA_ACCESSED|IFS_FS_METADATA_CHANGED;
     m.modified_ns=-1; m.accessed_ns=-1000000001; m.changed_ns=5000000000;
@@ -126,7 +129,37 @@ static void metadata(const char *path) {
     CHECK(core->remove(v,"/group/nested/target/")!=IFS_FS_OK);
     OK(core->create(v,"/group////more/",IFS_FS_ENTRY_DIRECTORY));
     OK(core->remove(v,"/group/more/"));
+    OK(core->create(v,"/bsd",IFS_FS_ENTRY_DIRECTORY));
+    m.mask=IFS_FS_METADATA_GROUP; m.group=502;
+    OK(meta->set(v,"/bsd",&m));
     clean();
+    // s_default_mount_opts requests BSD group inheritance and 16-bit IDs.
+    put(1024+256,0x12,4);
+    mount_volume();
+    OK(meta->get(v,"/data",&m));
+    CHECK(m.owner==(policy.uid&65535) && m.group==(policy.gid&65535));
+    OK(core->create(v,"/bsd/child",IFS_FS_ENTRY_FILE));
+    OK(meta->get(v,"/bsd/child",&m));
+    CHECK(m.group==502 && m.owner==65534);
+    clean();
+    policy.flags=IFS_EXT2_SYSVGROUPS;
+    policy.gid=503;
+    mount_volume();
+    OK(core->create(v,"/bsd/sysv",IFS_FS_ENTRY_FILE));
+    OK(meta->get(v,"/bsd/sysv",&m));
+    CHECK(m.group==503 && m.owner==65534);
+    m.mask=IFS_FS_METADATA_OWNER|IFS_FS_METADATA_GROUP; m.owner=65535; m.group=1048576;
+    OK(meta->set(v,"/bsd/sysv",&m));
+    clean();
+    put(1024+256,0,4);
+    policy.flags=0;
+    mount_volume();
+    OK(meta->get(v,"/bsd/sysv",&m));
+    CHECK(m.owner==65535 && m.group==65534);
+    OK(meta->get(v,"/data",&m));
+    CHECK(m.owner==100001 && m.group==100002);
+    clean();
+    puts("NATIVE_UID16_AND_DEFAULT_MOUNT_OPTIONS_PASS");
     host.capabilities=IFS_FS_HOST_READ_ONLY|IFS_FS_HOST_CLOCK;
     host.write_at=NULL; host.flush=NULL;
     mount_volume();
@@ -236,6 +269,12 @@ static void backup(const char *path) {
     CHECK(writes==image.writes);
     host=writable;
     policy.flags=IFS_EXT2_RESTORE_PRIMARY;
+    // Even a bad primary signature must not allow recovery over a
+    // different geometry when enough of the primary is still intact.
+    uint32_t total=get(1024+4,4);
+    put(1024+4,total-1,4);
+    CHECK(core->mount(&host,&v,&info)==IFS_FS_CORRUPT && !v && image.writes==writes);
+    put(1024+4,total,4);
     image.fail_flush=image.flushes+2;
     CHECK(core->mount(&host,&v,&info)==IFS_FS_IO_ERROR && !v);
     image.fail_flush=0;
