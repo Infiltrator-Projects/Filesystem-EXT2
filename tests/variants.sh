@@ -46,6 +46,7 @@ from pathlib import Path
 for i in range(1300):
     Path("tree", f"{i:04}"+"a"*119).touch()
 INDEX
+version=0
 for algo in legacy half_md4 tea; do
     truncate -s 36M indexed.img
     mke2fs -q -F -t ext2 -b 1024 -I 128 -O dir_index -d tree indexed.img
@@ -54,6 +55,8 @@ for algo in legacy half_md4 tea; do
     debugfs -R 'htree_dump /' indexed.img > index
     grep -E 'Hash Version|Indirect levels' index | head -2
     grep -q 'Indirect levels: 1' index
+    grep -q "Hash Version: $version" index
+    version=$((version+1))
     "$testbin" native indexed.img
     e2fsck -fn indexed.img
     test "$(debugfs -R 'cat /seed' indexed.img 2>/dev/null)" = driver

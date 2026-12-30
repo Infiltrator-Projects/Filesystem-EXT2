@@ -211,12 +211,25 @@ static void variant(const char *path,unsigned rev,unsigned block,unsigned inode,
     OK(handles->close(v,f));
     if(rev) {
         permissions();
+        /* This 36 MiB fixture has at most five groups. For sparse
+         * copies only groups 0, 1 and 3 contain a superblock. */
+        unsigned char bitmap[2][4096]={{0}};
+        if (sparse_super && block==1024) for(unsigned i=0;i<2;++i) {
+            off_t pos=(off_t)((2u+2u*i)*8192u+1u)*1024;
+            REQUIRE(pread(media.fd,bitmap[i],block,pos)==(ssize_t)block);
+        }
         OK(vol->set_label(v,"AFTER"));
         char label[17];
         OK(vol->label(v,label,sizeof(label),&count));
         REQUIRE(count==5 && !strcmp(label,"AFTER"));
         for(uint64_t g=1;g*block*8*block<media.bytes;++g) {
-            if(sparse_super && g==2) continue;
+            if(sparse_super && (g==2 || g==4)) {
+                unsigned char current[4096];
+                off_t pos=(off_t)(g*block*8+(block==1024))*block;
+                REQUIRE(pread(media.fd,current,block,pos)==(ssize_t)block);
+                REQUIRE(!memcmp(current,bitmap[g/2-1],block));
+                continue;
+            }
             off_t at=(off_t)((g*block*8+(block==1024))*block+120);
             REQUIRE(pread(media.fd,label,5,at)==5 && !memcmp(label,"AFTER",5));
         }
