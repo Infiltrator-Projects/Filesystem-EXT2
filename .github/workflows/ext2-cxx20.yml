@@ -14,8 +14,11 @@ jobs:
           persist-credentials: false
       - name: Build dependencies and independent tools
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends cmake build-essential libssl-dev libsqlite3-dev e2fsprogs
+          packages=(cmake build-essential libssl-dev libsqlite3-dev e2fsprogs)
+          if ! dpkg-query -W -f='${Status}\n' "${packages[@]}" | grep -cx 'install ok installed' | grep -qx "${#packages[@]}"; then
+            sudo apt-get -o Acquire::Retries=2 -o Acquire::https::Timeout=20 update -qq
+            sudo apt-get install -y --no-install-recommends "${packages[@]}"
+          fi
       - name: Run existing regression tests including e2fsck
         run: make test
       - uses: actions/checkout@v4
@@ -34,7 +37,10 @@ jobs:
         run: bash tests/sparse-exchange.sh "$PWD/build/EXT2.so"
       - name: Linux 2.6.32 reference kernel and period e2fsprogs
         run: |
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 seabios cpio
+          if ! sudo apt-get -o Acquire::Retries=1 -o Acquire::https::Timeout=20 install -y --no-install-recommends qemu-system-x86 seabios cpio; then
+            sudo apt-get -o Acquire::Retries=2 -o Acquire::https::Timeout=20 update -qq
+            sudo apt-get install -y --no-install-recommends qemu-system-x86 seabios cpio
+          fi
           bash tests/historical.sh build/cmake
       - uses: actions/checkout@v4
         with:

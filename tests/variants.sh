@@ -6,6 +6,9 @@ testbin=$(realpath "$1")
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
+"$testbin" groups multigroup.img
+e2fsck -fn multigroup.img
+rm multigroup.img
 for block in 1024 2048 4096; do
     for opts in "0 128 0" "1 128 0" "1 256 1"; do
         read -r revision inode sparse <<< "$opts"

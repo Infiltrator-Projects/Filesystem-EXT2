@@ -179,6 +179,75 @@ static void permissions(void) {
     OK(meta->readlink(v,"/soft",buf,sizeof(buf),&len));
     REQUIRE(len==6 && !memcmp(buf,"target",6));
 }
+static uint64_t discarded=0;
+static int discard_free(void *ctx,uint64_t offset,uint64_t length) {
+    REQUIRE(ctx==&media && length && !((offset|length)%1024) && offset+length<=media.bytes);
+    discarded+=length;
+    return 0;
+}
+static void many_groups(const char *path) {
+    ready(path,512,1);
+    IfsExt2FormatOptions opts={1,1024,128,16,1,1,1,1};
+    host.options_data=&opts;
+    host.options_bytes=sizeof(opts);
+    host.options_format_id="ext2";
+    host.discard=discard_free;
+    host.capabilities|=IFS_FS_HOST_DISCARD;
+    host.volume_bytes=media.bytes=UINT64_C(284)*1024*1024;
+    REQUIRE(!ftruncate(media.fd,(off_t)media.bytes));
+    OK(vol->format(&host,2,"MULTI",0));
+    OK(core->mount(&host,&v,&info));
+    unsigned made=0;
+    char p[60];
+    for(unsigned i=0;i<1000;i++) {
+        snprintf(p,sizeof(p),"/item-%04u",i);
+        int rc=core->create(v,p,IFS_FS_ENTRY_FILE);
+        if(rc==IFS_FS_NO_SPACE) break;
+        REQUIRE(rc==0);
+        ++made;
+        if(i%16==0) OK(core->write(v,p,0,p,strlen(p)));
+    }
+    REQUIRE(made==36*16-10);
+    reopen();
+    for(unsigned i=0;i<made;i+=16) {
+        snprintf(p,sizeof(p),"/item-%04u",i);
+        read_back(p,0,p,strlen(p));
+    }
+    OK(vol->trim(v,0,media.bytes));
+    REQUIRE(discarded==info.free_bytes);
+    OK(vol->set_label(v,"SECOND-TABLE"));
+    REQUIRE(vol->resize(v,272ull*1024*1024,0)==IFS_FS_BUSY);
+    for(unsigned i=made;i>0;--i) {
+        snprintf(p,sizeof(p),"/item-%04u",i-1);
+        OK(core->remove(v,p));
+    }
+    OK(vol->resize(v,272ull*1024*1024,0));
+    reopen();
+    OK(vol->resize(v,media.bytes,0));
+    reopen();
+    finish();
+    printf("MULTI_DESCRIPTOR_PASS groups=36 descriptors=2 created=%u discarded=%" PRIu64 "\n",made,discarded);
+}
+
+static void file_limit(unsigned b,unsigned rev) {
+    uint64_t pointers=b/4,t=(12+pointers+pointers*pointers+pointers*pointers*pointers)*b;
+    uint64_t sectors=(UINT32_MAX/(b/512)-(3+2*pointers+pointers*pointers))*b;
+    uint64_t last=rev?(t<sectors?t:sectors):INT32_MAX;
+    OK(core->create(v,"/limit",IFS_FS_ENTRY_FILE));
+    OK(core->write(v,"/limit",last-1,"X",1));
+    reopen();
+    read_back("/limit",last-4,"\0\0\0X",4);
+    unsigned before=media.writes;
+    REQUIRE(core->write(v,"/limit",last,"X",1)!=0);
+    REQUIRE(core->truncate(v,"/limit",last+1)!=0);
+    REQUIRE(core->write(v,"/limit",UINT64_MAX,"X",1)!=0);
+    REQUIRE(before==media.writes);
+    OK(core->truncate(v,"/limit",0));
+    reopen();
+    OK(core->remove(v,"/limit"));
+    printf("EOF_LIMIT_PASS revision=%u block=%u size=%"PRIu64"\n",rev,b,last);
+}
+
 static void variant(const char *path,unsigned rev,unsigned block,unsigned inode,unsigned sparse_super) {
     ready(path,block>=4096 ? 4096 : 512,1);
     IfsExt2FormatOptions opts={rev,block,inode,1024,sparse_super,rev,rev,rev};
@@ -253,6 +322,7 @@ static void variant(const char *path,unsigned rev,unsigned block,unsigned inode,
     OK(core->create(v,longname,IFS_FS_ENTRY_FILE));
     longname[256]='Q';longname[257]=0;
     REQUIRE(core->create(v,longname,IFS_FS_ENTRY_FILE)!=IFS_FS_OK);
+    file_limit(block,rev);
     unlink_open();
     sparse(block,rev);
     finish();
@@ -265,7 +335,8 @@ int main(int argc,char **argv) {
     meta=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_METADATA);
     handles=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_HANDLES);
     maps=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_DEFRAG);
-    if(argc==3) external(argv[2],!strcmp(argv[1],"inline") ? 2 : !strcmp(argv[1],"guest"));
+    if(argc==3 && !strcmp(argv[1],"groups")) many_groups(argv[2]);
+    else if(argc==3) external(argv[2],!strcmp(argv[1],"inline") ? 2 : !strcmp(argv[1],"guest"));
     else if(argc==6) variant(argv[1],atoi(argv[2]),atoi(argv[3]),atoi(argv[4]),atoi(argv[5]));
     else return 1;
     return 0;
