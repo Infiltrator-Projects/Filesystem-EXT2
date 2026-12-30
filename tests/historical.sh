@@ -12,7 +12,7 @@ mkdir -p ram/{proc,sys,dev,mnt,tmp,mods}
 base=https://archive.debian.org/debian
 curl -fsSL --retry 3 "$base/dists/squeeze/main/binary-amd64/Packages.gz" -o index.gz
 gzip -dc index.gz > Packages
-for name in linux-image-2.6.32-5-amd64 busybox-static module-init-tools e2fsprogs libc6 libcomerr2 libblkid1 libuuid1 libss2; do
+for name in linux-image-2.6.32-5-amd64 busybox-static module-init-tools e2fsprogs e2fslibs libc6 libcomerr2 libblkid1 libuuid1 libss2; do
     entry=$(awk -v name="$name" 'BEGIN{RS=""; FS="\n"} $1=="Package: "name {print;exit}' Packages)
     file=$(awk '/^Filename:/{print $2}' <<<"$entry")
     digest=$(awk '/^SHA256:/{print $2}' <<<"$entry")
