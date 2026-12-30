@@ -51,6 +51,8 @@ done
 for disk in vda vdb; do
     $b mount -t ext2 /dev/$disk /mnt
     if [ "$disk" = vda ]; then
+        # v2 format starts empty. This e2fsck expects a recovery directory.
+        $b mkdir -p /mnt/lost+found
         test "$($b wc -c < /mnt/A.BIN)" -eq 4259840
         test "$($b head -c 3 /mnt/A.BIN)" = 555
     fi
