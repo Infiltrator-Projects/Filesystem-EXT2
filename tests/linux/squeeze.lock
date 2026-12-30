@@ -1,0 +1,10 @@
+linux-image-2.6.32-5-amd64 pool/main/l/linux-2.6/linux-image-2.6.32-5-amd64_2.6.32-48squeeze6_amd64.deb a0dcaa6a16767932de48269686f5beea0cf7b6996986c91c42bf79ea9f99985f
+busybox-static pool/main/b/busybox/busybox-static_1.17.1-8_amd64.deb 228aaf4df875f870c8e6e66590e4c8b24f971113c3fbda00b393a9208e046de9
+module-init-tools pool/main/m/module-init-tools/module-init-tools_3.12-2_amd64.deb 250f860c70e6561d129484795d8619db5b6ca9d9b17fc03778eafabfac59d4f6
+e2fsprogs pool/main/e/e2fsprogs/e2fsprogs_1.41.12-4stable1_amd64.deb 16e439f4f60ec63eacf7f0ee49d48a443fe6d434e7cc38f45781c97d2d19468a
+e2fslibs pool/main/e/e2fsprogs/e2fslibs_1.41.12-4stable1_amd64.deb 4a48882ab99838c43da89f791b6cc92b9a8830e8d070f3acd5646b47d0453fac
+libc6 pool/main/e/eglibc/libc6_2.11.3-4_amd64.deb 8c660bb9c6528f45226ce4221bfd8b0ae5882876fdbb314574508bf00b846abb
+libcomerr2 pool/main/e/e2fsprogs/libcomerr2_1.41.12-4stable1_amd64.deb 35cdd49f361716fd3e4d74a07df3a1eafc831c6ccfabd4046ed947bd802298fe
+libblkid1 pool/main/u/util-linux/libblkid1_2.17.2-9_amd64.deb ca143b12cc3de6dba0e8fdf9b8e57e4d3416d7119c677a6bcebff593be133bb4
+libuuid1 pool/main/u/util-linux/libuuid1_2.17.2-9_amd64.deb d142deb95a9c52aee0fd8b17735878d50899c83ea58ef0e3f83d53f75fd4bb40
+libss2 pool/main/e/e2fsprogs/libss2_1.41.12-4stable1_amd64.deb eb76d100fc5764a49f203b4010b58c90b3973ef55c1a13461327b72bf6e0d296

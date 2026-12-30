@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Linux x86-64. A static specimen for an old initramfs, with no libc ABI.
+typedef unsigned int u32;
+static long call(long nr,long a,long b,long c,long d,long e){
+    register long arg4 asm("r10")=d, arg5 asm("r8")=e;
+    asm volatile("syscall":"+a"(nr):"D"(a),"S"(b),"d"(c),"r"(arg4),"r"(arg5):"memory","rcx","r11");
+    return nr;
+}
+#define SAY(msg) call(1,1,(long)msg,sizeof(msg)-1,0,0)
+#define REQUIRE(test) do{if(!(test)){SAY("FAIL Linux " #test "\n");return 1;}}while(0)
+static long ctl(long f,long op,u32 *v){return call(16,f,op,(long)v,0,0);}
+static int controls(void){
+    const char *file="/mnt/linux-control";
+    long f=call(2,(long)file,66,0644,0,0);
+    REQUIRE(f>=0 && call(1,f,(long)"x",1,0,0)==1);
+    REQUIRE(!call(188,(long)file,(long)"user.first",(long)"a",1,0));
+    REQUIRE(!call(188,(long)file,(long)"user.second",(long)"b",1,0));
+    char list[128]={0};
+    long n=call(194,(long)file,(long)list,sizeof list,0,0);
+    REQUIRE(n==call(194,(long)file,0,0,0,0) && n>0 && n<=128);
+    int found=0;
+    for(long i=0;i<n;){
+        const char *key=list+i;
+        while(i<n && list[i])i++;
+        REQUIRE(i<n);i++;
+        for(int j=0;j<2;j++){
+            const char *k=j?"user.second":"user.first";
+            int p=0;
+            while(k[p] && k[p]==key[p])p++;
+            if(!k[p] && !key[p])found|=1<<j;
+        }
+    }
+    REQUIRE(found==3);SAY("LINUX S02 listed both xattrs\n");
+    u32 value=0x13579bdf;
+    REQUIRE(!ctl(f,0x40087602,&value));value=0;
+    REQUIRE(!ctl(f,0x80087601,&value) && value==0x13579bdf);
+    SAY("LINUX S03 generation=0x13579bdf\n");
+    const u32 sizes[]={32,8192,0};
+    for(int j=0;j<3;j++){
+        value=sizes[j];REQUIRE(!ctl(f,0x40086606,&value));value=123;
+        REQUIRE(!ctl(f,0x80086605,&value) && value==(j==1?1027:sizes[j]));
+    }
+    SAY("LINUX S04 window=32,1027,0\n");
+    REQUIRE(!call(3,f,0,0,0,0));return 0;
+}
+static int sample(const char *dev,char phase){
+    long fd=call(2,(long)dev,0,0,0,0);
+    unsigned char b[1024];
+    REQUIRE(fd>=0 && call(8,fd,1024,0,0,0)==1024 && call(0,fd,(long)b,1024,0,0)==1024);
+    int count=b[52]+256*b[53],valid=b[58]&1;
+    u32 mount=(u32)b[44]+((u32)b[45]<<8)+((u32)b[46]<<16)+((u32)b[47]<<24);
+    REQUIRE(b[56]==83 && b[57]==239);
+    if(phase=='b'){
+        REQUIRE(count==0 && valid && !mount);
+    }else{
+        REQUIRE(count==1 && valid==(phase=='c') && mount>0);
+        if(phase=='c')SAY("LINUX S01 mount count advanced, time set, valid=1/0/0/1\n");
+    }
+    return 0;
+}
+__attribute__((used)) static long check(long *stack){
+    return *stack==3?sample((char*)stack[2],*(char*)stack[3]):controls();
+}
+asm(".global _start\n_start:\nmov %rsp,%rdi\ncall check\nmov %rax,%rdi\nmov $60,%rax\nsyscall\n");

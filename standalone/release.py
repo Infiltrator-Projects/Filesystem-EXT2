@@ -10,7 +10,6 @@ import sys
 import tempfile
 
 import build as fsbuild
-import manual as manual_builder
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = fsbuild.REPO
@@ -53,7 +52,7 @@ def build_deb(profile, dest):
         info_dir = root / "System/Resources/Documentation"
         info_dir.mkdir(parents=True)
         manual = info_dir / (REPO + ".pdf")
-        manual_builder.build(manual, ROOT / PDF.with_suffix(".pdfstreams"), VERSION)
+        manual.write_bytes((ROOT / PDF).read_bytes())
         digest = hashlib.sha256(module.read_bytes()).hexdigest()
         pdf_digest = hashlib.sha256(manual.read_bytes()).hexdigest()
         revision = source_revision()

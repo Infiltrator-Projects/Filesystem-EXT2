@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include "format.hpp"
+#include <filesystem>
+
+// No in-place updates. All callers supply a fresh destination in their own lab.
+inline int exchange(int argc,char **argv){
+    NEED(argc>=5);
+    string op=argv[3],in=argv[4];
+    auto publish=[](Image &a,const string &path){
+        NEED(!std::filesystem::exists(path));a.counts();a.save(path);
+    };
+    if(op=="hand"){
+        NEED(argc==7);Image v=specimen(std::stoul(argv[5]),std::stoul(argv[6]));
+        publish(v,in);return 0;
+    }
+    if(op=="create"){
+        NEED(argc==9 || argc==10);
+        U block=std::stoul(argv[6]);auto opt=profile(std::stoul(argv[5]),block,std::stoul(argv[7]),std::stoul(argv[8]));
+        if(argc==10){
+            opt.blocks_per_group=1024;opt.format.inodes_per_group=128;
+            if(string(argv[9])=="reserve")opt.reserved_gdt_blocks=8;
+            else {NEED(string(argv[9])=="meta");opt.meta_bg=1;}
+        }
+        Disk d(Image(argc==10?24*MiB:32*MiB));d.options(opt);d.format();d.open();
+        d.create("/seed");d.write("/seed",0,"native");d.create("/gap");
+        d.write("/gap",12*block+17,"beyond");
+        OK(mod->meta->hardlink(d.v,"/seed","/alias"));
+        OK(mod->meta->symlink(d.v,"/relative","seed"));d.create("/pipe",6);
+        d.scrub();d.close();publish(d.im,in);return 0;
+    }
+    NEED(op=="update" && argc==7);
+    string mode=argv[6];Image media(in);media.counts();
+    Disk d(std::move(media));auto &a=d.im;d.open();d.expect("/seed",0,"native");
+    if(mode=="grow" || mode=="guest"){
+        d.expect("/from-linux",0,"guest");d.expect("/from-link",0,"guest");
+        NEED(a.find("from-linux")==a.find("from-hard"));
+        if(a.entry(2,"linux-control")){
+            d.expectAttr("/linux-control","user.first","a");
+            d.expectAttr("/linux-control","user.second","b");
+            NEED(a.at(a.inode(a.find("linux-control"))+100)==0x13579bdf);
+        }
+        if(mode=="grow"){
+            NEED(a.groups()==24 && a.b.size()==36*MiB);
+            OK(mod->vol->resize(d.v,36*MiB,0));
+            d.remount();NEED(a.groups()==36);
+        }
+    }else if(mode=="index"){
+        NEED(a.at(a.inode(2)+32)&0x1000);
+        for(string k:{"0000","0649","1299"})NEED(a.find(k+string(119,'a')));
+    }else if(mode=="inline"){
+        d.expectAttr("/seed","user.inline","before");
+        d.attr("/seed","user.second","after");
+    }else NEED(mode=="plain");
+    d.write("/seed",0,"driver");d.create("/receipt");d.write("/receipt",0,"return");
+    if(mode=="index")NEED(!(a.at(a.inode(2)+32)&0x1000));
+    d.remount();d.expect("/seed",0,"driver");d.expect("/receipt",0,"return");
+    d.scrub();d.close();publish(a,argv[5]);return 0;
+}

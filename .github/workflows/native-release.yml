@@ -94,7 +94,7 @@ jobs:
           dpkg-deb -x dist/*.deb "$RUNNER_TEMP/portable"
           sha256sum "$RUNNER_TEMP/portable/System/Filesystems/EXT2.so"
           for build in portable installed; do
-            bash tests/sparse-exchange.sh "$RUNNER_TEMP/$build/System/Filesystems/EXT2.so"
+            bash tests/integration/consumer.sh "$RUNNER_TEMP/$build/System/Filesystems/EXT2.so"
           done
       - uses: actions/upload-artifact@v4
         with:

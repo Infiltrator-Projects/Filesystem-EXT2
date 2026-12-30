@@ -42,9 +42,9 @@ jobs:
             status=$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null || true)
             [[ "$status" == 'install ok installed' ]] || { echo "::error::Missing native prerequisite $p"; exit 1; }
           done
-      - name: Validate native freestanding engine and V2 runtime tests
-        run: make test
-      - name: Compile repository-owned Defragmenter ABI and run tests
+      - name: Validate the module and offline behaviour
+        run: make check
+      - name: Run the complete Linux specification matrix
         run: |
           set -euo pipefail
           cmake -S . -B build-independent -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
@@ -54,7 +54,7 @@ jobs:
           test ! -e build-independent/EXT3.so
           test ! -e build-independent/EXT4.so
           nm -D build-independent/EXT2.so | grep -F 'infiltrator_filesystem_api_v2'
-          bash tests/check_v2_exports.sh build-independent/EXT2.so
+          bash standalone/audit-elf.sh build-independent/EXT2.so
       - name: Verify only EXT2.so and one PDF install
         run: |
           set -euo pipefail

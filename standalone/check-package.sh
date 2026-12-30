@@ -79,7 +79,7 @@ readelf -h "$so" | grep -Fq 'Advanced Micro Devices X86-64' || {
 nm -D --defined-only "$so" | awk -v symbol="$abi" '$NF == symbol { found=1 } END { exit !found }' || {
   echo "Required native Common ABI missing: $abi" >&2; exit 1;
 }
-bash "$root/tests/check-single-driver.sh" "$so"
+bash "$root/standalone/audit-elf.sh" "$so"
 [[ -z "$(dpkg-deb -f "$package" Depends Pre-Depends)" ]] || {
   echo "Unexpected Debian runtime dependency" >&2; exit 1;
 }

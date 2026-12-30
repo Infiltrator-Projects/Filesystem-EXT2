@@ -37,8 +37,7 @@ flags=(-DNDEBUG -Wall -Wextra -Wpedantic -Werror -Iinclude -nostdinc -ffreestand
     -nostdlib -shared -Wl,--version-script=module/v2-only.map -Wl,--gc-sections \
     -Wl,-Bsymbolic,-z,defs,-z,noexecstack,-z,relro,-z,now,-z,nopack-relative-relocs,-z,max-page-size=4096 \
     cpp20/provider.cpp "$work/bytes.o" -o "$work/EXT2.so"
-bash tests/check-single-driver.sh "$work/EXT2.so"
-bash tests/check_v2_exports.sh "$work/EXT2.so"
+bash standalone/audit-elf.sh "$work/EXT2.so"
 chmod 0644 "$work/EXT2.so"
 mv -f "$work/EXT2.so" "$out"
 printf 'BUILT EXT2.so %s %s\n' "$profile" "${opts[*]}"

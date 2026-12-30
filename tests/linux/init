@@ -1,0 +1,73 @@
+#!/busybox sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -e
+b=/busybox
+$b mount -t proc proc /proc
+$b mount -t sysfs sysfs /sys
+$b uname -r
+for driver in virtio virtio_ring virtio_pci virtio_blk mbcache ext2; do
+    if [ -f /drivers/$driver.ko ]; then /sbin/insmod /drivers/$driver.ko; fi
+done
+$b sleep 1
+$b grep -w ext2 /proc/filesystems
+disks="a b c d e f g h i j"
+for x in $disks; do
+    pair=$($b cat /sys/block/vd$x/dev)
+    $b mknod /dev/vd$x b ${pair%:*} ${pair#*:}
+done
+if $b grep -q round2 /proc/cmdline; then
+    for x in $disks; do
+        dev=/dev/vd$x
+        if [ "$x" = e ]; then
+            rc=0
+            /sbin/e2fsck -fy "$dev" || rc=$?
+            test "$rc" = 1
+            echo "LINUX counter repaired"
+        fi
+        /sbin/e2fsck -fn "$dev"
+        $b mount -t ext2 -o ro "$dev" /mnt
+        test "$($b cat /mnt/receipt)" = return
+        test "$($b cat /mnt/seed)" = driver
+        test "$($b cat /mnt/from-hard)" = guest
+        test "$($b cat /mnt/from-link)" = guest
+        if [ -e /mnt/alias ]; then test "$($b cat /mnt/alias)" = driver; fi
+        $b umount /mnt
+        echo "ACCEPT $x"
+    done
+    echo RETURNED
+else
+    mk=/sbin/mke2fs
+    $mk -F -t ext2 -b 1024 -r 0 -I 128 -O none /dev/vdb
+    $mk -F -t ext2 -b 2048 -r 1 -I 128 -O sparse_super,filetype,large_file,ext_attr /dev/vdd
+    $mk -F -t ext2 -b 4096 -r 1 -I 256 -O sparse_super,filetype,large_file,ext_attr /dev/vdf
+    $mk -F -t ext2 -b 1024 -g 1024 -N 3072 -I 128 -O sparse_super,filetype,resize_inode,dir_index /dev/vdi 24576
+    $mk -F -t ext2 -b 1024 -g 1024 -N 3072 -I 128 -O sparse_super,filetype,^resize_inode,meta_bg /dev/vdj 24576
+    for x in $disks; do
+        dev=/dev/vd$x
+        echo "ORIGIN $dev"
+        if [ "$x" = f ] || [ "$x" = b ]; then /observe "$dev" before; fi
+        $b mount -t ext2 -o user_xattr,reservation "$dev" /mnt
+        if [ "$x" = f ] || [ "$x" = b ]; then /observe "$dev" open; fi
+        if [ "$x" = f ]; then /observe; fi
+        if [ -e /mnt/alias ]; then
+            test "$($b cat /mnt/relative)" = native
+            test "$($b cat /mnt/alias)" = native
+            test -p /mnt/pipe
+            test "$($b tail -c 6 /mnt/gap)" = beyond
+            $b mkdir -p /mnt/lost+found
+        else
+            printf native > /mnt/seed
+        fi
+        printf guest > /mnt/from-linux
+        $b ln /mnt/from-linux /mnt/from-hard
+        $b ln -s from-linux /mnt/from-link
+        $b sync
+        if [ "$x" = f ] || [ "$x" = b ]; then /observe "$dev" written; fi
+        $b umount /mnt
+        if [ "$x" = f ] || [ "$x" = b ]; then /observe "$dev" closed; fi
+        /sbin/e2fsck -fn "$dev"
+    done
+    echo CREATED
+fi
+$b sync
+echo b > /proc/sysrq-trigger
