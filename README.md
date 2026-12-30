@@ -15,7 +15,7 @@
 
 ## 1. Purpose and format scope
 
-This repository implements the second extended filesystem for InfiltratorOS. The reference is [Linux 2.6.32 EXT2](https://github.com/torvalds/linux/tree/v2.6.32/fs/ext2), covering the original revision 0 and dynamic revision 1. [Native compatibility](docs/NATIVE-COMPATIBILITY.md) records the format rules, build requirements, tests and limits of this source tree. The published 1.0.33 release has a [separate qualification record](docs/CXX20-QUALIFICATION.md).
+Filesystem-EXT2 1.0.34 implements the second extended filesystem for InfiltratorOS. The reference is [Linux 2.6.32 EXT2](https://github.com/torvalds/linux/tree/v2.6.32/fs/ext2), covering the original revision 0 and dynamic revision 1. [Native compatibility](docs/NATIVE-COMPATIBILITY.md) records the format rules, build requirements, tests and limits of this source tree. The earlier 1.0.33 release has a [separate qualification record](docs/CXX20-QUALIFICATION.md).
 
 ## 2. On-disk architecture and invariants
 

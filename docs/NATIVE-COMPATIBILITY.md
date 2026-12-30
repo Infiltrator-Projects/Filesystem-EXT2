@@ -1,8 +1,8 @@
-# EXT2 native compatibility
+# EXT2 1.0.34 native compatibility
 
 This source follows the [Linux 2.6.32 EXT2 definitions](https://github.com/torvalds/linux/blob/v2.6.32/include/linux/ext2_fs.h), [driver](https://github.com/torvalds/linux/tree/v2.6.32/fs/ext2) and [e2fsprogs 1.41.12](https://github.com/tytso/e2fsprogs/tree/v1.41.12). The implementation targets Linux revision 0 and dynamic revision 1. The [1.0.33 record](CXX20-QUALIFICATION.md) describes the earlier release.
 
-[Qualification at c4ce0ac6](https://github.com/Infiltrator-Projects/Filesystem-EXT2/actions/runs/52698349939) passed all 14 CTest tests, both guest boots, both firmware sector sizes, independent media checks, the behavioural comparison and hosted sanitizers. [Subsequent runs](https://github.com/Infiltrator-Projects/Filesystem-EXT2/actions/workflows/ext2-cxx20.yml?query=branch%3Arewrite%2Fext2-native-completion) identify each exact revision, including the reserved boot inode test and expanded guest matrix. These are source checks. Publishing a release is separate.
+[Qualification of the completed driver at 0e578e72](https://github.com/Infiltrator-Projects/Filesystem-EXT2/actions/runs/52699095234) passed all 14 CTest tests, the ten-disk Linux exchange, both firmware sector sizes, independent media checks, the behavioural comparison and hosted sanitizers. Both build profiles and the CPU-native package were built offline. The [branch workflow](https://github.com/Infiltrator-Projects/Filesystem-EXT2/actions/workflows/ext2-cxx20.yml?query=branch%3Arewrite%2Fext2-native-completion) identifies each exact source revision. The [release workflow](https://github.com/Infiltrator-Projects/Filesystem-EXT2/actions/workflows/native-release.yml) verifies the package and published downloads.
 
 ## Building and verifying
 

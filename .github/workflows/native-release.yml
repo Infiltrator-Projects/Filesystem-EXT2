@@ -171,7 +171,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "Common V2-only EXT2 filesystem $version" \
-              --notes "Freestanding C++20 EXT2.so for Common V2. Includes a portable amd64 DEB and a source-pinned native RUN installer. The rewrite was tested with Linux 2.6.32, current Linux, BOOT and e2fsck. See docs/CXX20-QUALIFICATION.md for coverage and limits."
+              --notes "Freestanding C++20 EXT2.so for Common V2. Includes a portable amd64 DEB and a source-pinned native RUN installer. Both profiles build offline from source with no external library dependencies. Tested with Linux 2.6.32, current Linux, UEFI Secure Boot and e2fsck. See https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/NATIVE-COMPATIBILITY.md for coverage and limits."
           fi
           remote="$RUNNER_TEMP/EXT2-release-check"
           mkdir -p "$remote"
