@@ -200,6 +200,19 @@ public:
             if (v.cancelled()) return busy;
             EXT_TRY(visit(queue[i]));
         }
+        U32 held=0;
+        for (Handle *h=v.handles;h;h=h->next) if (h->unlinked) {
+            Ref &ref=refs[h->number];
+            if (ref.parent==UINT32_MAX) continue;
+            if (ref.parent || ref.seen) return corrupt;
+            Inode n;
+            EXT_TRY(n.load(tx,h->number));
+            if (n.links() || n.type!=file || u32(n.raw+100)!=h->generation) return corrupt;
+            EXT_TRY(inspect(n));
+            ref.parent=UINT32_MAX;
+            ++held;
+        }
+        if (held!=v.unlinked) return corrupt;
         for (U32 i=0;i<unique;++i) if (attrs[i].used!=attrs[i].total) return corrupt;
         U64 blocks=0,inodes=0;
         for (U32 g=0;g<v.groups;++g) EXT_TRY(summary(g,blocks,inodes));

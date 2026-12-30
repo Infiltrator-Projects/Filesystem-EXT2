@@ -214,6 +214,7 @@ inline int relocate(Volume &v,U64 *out) {
         }
         if (count!=m->blocks || n.size()!=m->size) return corrupt;
     }
+    tx.verifyPayload=true;
     if (bytes) EXT_TRY(tx.commit());
     v.plan->executed=true;
     *out=bytes;

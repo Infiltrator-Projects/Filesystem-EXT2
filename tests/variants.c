@@ -123,6 +123,31 @@ static void sparse(unsigned block,unsigned large) {
     clean();
     if(large) OK(core->write(v,"/sparse",tri*block+5,"mark",4));
 }
+static void unlink_open(void) {
+    void *first=NULL,*second=NULL;
+    uint32_t count;
+    char buf[16];
+    OK(handles->open(v,"/held",IFS_FS_OPEN_READ|IFS_FS_OPEN_WRITE|IFS_FS_OPEN_CREATE,&first));
+    OK(handles->open(v,"/held",IFS_FS_OPEN_READ,&second));
+    OK(handles->pwrite(v,first,0,"original",8,&count));
+    OK(core->remove(v,"/held"));
+    REQUIRE(core->read(v,"/held",0,buf,1)==IFS_FS_NOT_FOUND);
+    OK(core->create(v,"/held",IFS_FS_ENTRY_FILE));
+    OK(core->write(v,"/held",0,"other",5));
+    OK(handles->pwrite(v,first,0,"changed!",8,&count));
+    OK(handles->close(v,first));
+    clean();
+    OK(handles->pread(v,second,0,buf,sizeof(buf),&count));
+    REQUIRE(count==8 && !memcmp(buf,"changed!",8));
+    media.fail_flush=media.flushes+2;
+    REQUIRE(handles->close(v,second)==IFS_FS_IO_ERROR);
+    media.fail_flush=0;
+    OK(handles->pread(v,second,0,buf,sizeof(buf),&count));
+    REQUIRE(count==8 && !memcmp(buf,"changed!",8));
+    OK(handles->close(v,second));
+    reopen();
+    read_back("/held",0,"other",5);
+}
 static void permissions(void) {
     /* EXT2 version 1 on-disk ACL, owner, named user, group, mask and other. */
     const uint8_t acl[]={1,0,0,0,1,0,7,0,2,0,4,0,42,0,0,0,4,0,5,0,16,0,5,0,32,0,0,0};
@@ -204,6 +229,7 @@ static void variant(const char *path,unsigned rev,unsigned block,unsigned inode,
     OK(core->create(v,longname,IFS_FS_ENTRY_FILE));
     longname[256]='Q';longname[257]=0;
     REQUIRE(core->create(v,longname,IFS_FS_ENTRY_FILE)!=IFS_FS_OK);
+    unlink_open();
     sparse(block,rev);
     finish();
     printf("VARIANT_PASS revision=%u block=%u inode=%u sparse=%u\n",rev,block,inode,sparse_super);

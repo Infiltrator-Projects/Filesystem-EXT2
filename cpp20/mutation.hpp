@@ -44,6 +44,12 @@ class Mutation {
         memcpy(work,saved,1024);
         EXT_TRY(state(work,2));
         EXT_TRY(stage(Kind::payload));
+        if (verifyPayload) {
+            for (Page *p=list;p;p=p->next) if (p->kind==Kind::payload) {
+                EXT_TRY(v.read(v.offset(p->block),work,v.bs));
+                if (memcmp(work,p->bytes(),v.bs)) return io;
+            }
+        }
         bool maps=false;
         for (Page *p=list; p; p=p->next) {
             if (p->kind!=Kind::bitmap) continue;
@@ -60,7 +66,9 @@ class Mutation {
         EXT_TRY(stage(Kind::summary));
         put32(sb+48,v.now() ? v.now() : u32(sb+48));
         EXT_TRY(state(sb,2));
-        return state(sb,1);
+        // An unlinked inode held by a file descriptor still owns blocks.
+        // A crash in that window must require native consistency checking.
+        return state(sb,(v.unlinked+U32(orphan!=0)>U32(closing)) ? 0 : 1);
     }
     void undo(Byte *work) {
         // A failing flush has an indeterminate persistence result. Mark the
@@ -79,7 +87,8 @@ class Mutation {
 public:
     Volume &v;
     Byte sb[1024]{};
-    U32 hint;
+    U32 hint,orphan{};
+    bool closing{},verifyPayload{};
     explicit Mutation(Volume &volume) : v(volume),hint(v.hint) {
         memcpy(saved,v.super,1024);
         memcpy(sb,saved,1024);
@@ -119,6 +128,12 @@ public:
         v.compat=u32(sb+92);
         v.roCompat=u32(sb+100);
         v.hint=hint;
+        if (orphan) {
+            ++v.unlinked;
+            for (Handle *f=v.handles;f;f=f->next)
+                if (f->number==orphan) f->unlinked=true;
+        }
+        if (closing) --v.unlinked;
         ++v.epoch;
         return ok;
     }

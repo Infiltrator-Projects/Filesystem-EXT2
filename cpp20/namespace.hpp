@@ -2,18 +2,6 @@
 #pragma once
 #include "attributes.hpp"
 namespace ext2 {
-struct Handle {
-    Handle *next;
-    uintptr_t id;
-    U32 number,generation,flags,epoch;
-    U64 cursor;
-    bool isDir;
-};
-inline bool inUse(const Volume &v,U32 n) {
-    for (auto *f=v.handles; f; f=f->next) if (f->number==n) return true;
-    return false;
-}
-
 inline int addName(Mutation &tx,const char *path,U32 type,
                    const char *target=nullptr,Inode *alias=nullptr) {
     if (!type || type>socket || (type==link && !target && !alias)) return invalid;
@@ -67,20 +55,7 @@ inline int addName(Mutation &tx,const char *path,U32 type,
     return dir.insert(name,child);
 }
 
-// A last unlink and all its reclamation live in the SAME write set. No
-// truncate, independent flush or intermediate clean superblock is allowed.
-inline int detach(Mutation &tx,Inode &parent,Inode &victim) {
-    if (victim.number<tx.v.firstInode || (victim.flags()&protectedFlags)) return denied;
-    if (victim.type!=directory && victim.links()>1) {
-        EXT_TRY(victim.changeLinks(-1));
-        victim.touch(tx.v,false);
-        return ok;
-    }
-    if (inUse(tx.v,victim.number)) return busy;
-    if (victim.type==directory) {
-        EXT_TRY(Directory(tx,victim).empty(parent.number));
-        EXT_TRY(parent.changeLinks(-1));
-    }
+inline int reclaim(Mutation &tx,Inode &victim) {
     if (victim.type<=link && !victim.fastLink(tx.v))
         EXT_TRY(BlockMapper(tx,victim).resize(0));
     EXT_TRY(Attributes(tx,victim).drop());
@@ -91,6 +66,31 @@ inline int detach(Mutation &tx,Inode &parent,Inode &victim) {
     put32(victim.raw+100,generation);
     victim.table->kind=Kind::retire;
     return Allocator(tx).freeInode(victim.number,victim.type==directory);
+}
+
+// A last unlink and all its reclamation live in the SAME write set. No
+// truncate, independent flush or intermediate clean superblock is allowed.
+inline int detach(Mutation &tx,Inode &parent,Inode &victim) {
+    if (victim.number<tx.v.firstInode || (victim.flags()&protectedFlags)) return denied;
+    if (victim.type!=directory && victim.links()>1) {
+        EXT_TRY(victim.changeLinks(-1));
+        victim.touch(tx.v,false);
+        return ok;
+    }
+    if (tx.v.open(victim.number)) {
+        if (victim.type!=file) return busy;
+        // Keep the unlinked inode live until the last open file closes.
+        // Only the successful commit changes the in-memory handles.
+        EXT_TRY(victim.changeLinks(-1));
+        victim.touch(tx.v,false);
+        tx.orphan=victim.number;
+        return ok;
+    }
+    if (victim.type==directory) {
+        EXT_TRY(Directory(tx,victim).empty(parent.number));
+        EXT_TRY(parent.changeLinks(-1));
+    }
+    return reclaim(tx,victim);
 }
 
 inline int unlinkName(Mutation &tx,const char *path) {

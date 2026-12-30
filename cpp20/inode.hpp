@@ -30,7 +30,7 @@ struct Inode {
         if (fresh) return ok;
         for (U32 k=1;k<=socket;++k)
             if ((u16(raw)&0170000)==modes[k]) { type=k; break; }
-        if (!type || !links() || u32(raw+20)) return corrupt;
+        if (!type || (!links() && !v.open(n,true)) || u32(raw+20)) return corrupt;
         if (flags() & unknownLayout) return unsupported;
         if (type==file && size()>v.maxSize()) return corrupt;
         if (type==directory && (!size() || size()%v.bs)) return corrupt;

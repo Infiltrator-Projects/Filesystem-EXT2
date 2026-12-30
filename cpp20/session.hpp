@@ -234,7 +234,7 @@ inline int openObject(void *id,const char *path,U32 flags,void **out,bool dir) {
             rc=tx.commit();
             if (rc) { v.release(mem); return rc; }
         }
-        v.handles=new(mem) Handle{v.handles,token(),n.number,u32(n.raw+100),flags,v.epoch,0,dir};
+        v.handles=new(mem) Handle{v.handles,token(),n.number,u32(n.raw+100),flags,v.epoch,0,dir,false};
         *out=reinterpret_cast<void *>(v.handles->id);
         return ok;
     });
@@ -250,6 +250,21 @@ inline int closeObject(void *id,void *key,bool dir) {
         for (Handle **p=&v.handles;*p;p=&(*p)->next) {
             Handle *h=*p;
             if (h->id!=reinterpret_cast<uintptr_t>(key) || h->isDir!=dir) continue;
+            if (h->unlinked && !v.poisoned) {
+                bool last=true;
+                for (Handle *other=v.handles;other;other=other->next)
+                    if (other!=h && other->number==h->number) last=false;
+                if (last) {
+                    Mutation tx(v);
+                    Inode n;
+                    EXT_TRY(n.load(tx,h->number));
+                    if (n.links() || n.type!=file || !v.unlinked ||
+                        u32(n.raw+100)!=h->generation) return corrupt;
+                    EXT_TRY(reclaim(tx,n));
+                    tx.closing=true;
+                    EXT_TRY(tx.commit());
+                }
+            }
             *p=h->next;
             v.release(h);
             return ok;

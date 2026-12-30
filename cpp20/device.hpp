@@ -161,13 +161,25 @@ struct Geometry {
     }
 };
 
-struct Handle;
+struct Handle {
+    Handle *next;
+    uintptr_t id;
+    U32 number,generation,flags,epoch;
+    U64 cursor;
+    bool isDir,unlinked;
+};
+
 struct Plan;
 struct Volume final : Device, Geometry {
     Byte super[1024]{};
     Handle *handles{};
     Plan *plan{};
-    U32 hint{}, epoch{};
+    U32 hint{}, epoch{}, unlinked{};
+    bool open(U32 number,bool detachedOnly=false) const {
+        for (Handle *f=handles;f;f=f->next)
+            if (f->number==number && (!detachedOnly || f->unlinked)) return true;
+        return false;
+    }
     bool poisoned{}, recovered{}, checked{};
     explicit Volume(const Host &h) : Device(h) {}
     int load() {
