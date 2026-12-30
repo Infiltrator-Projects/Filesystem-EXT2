@@ -15,7 +15,7 @@
 
 ## 1. Purpose and format scope
 
-Filesystem-EXT2 implements the second extended filesystem for InfiltratorOS. This branch extends 1.0.34. The reference and tests distinguish the early Linux 0.99.7 layout, original revision 0, dynamic revision 1 and native Linux 2.6.32 behaviour.
+Filesystem-EXT2 implements the second extended filesystem for InfiltratorOS. Release 1.0.35 includes the Linux mount, allocation, metadata and wide-block fixes. The reference and tests distinguish the early Linux 0.99.7 layout, original revision 0, dynamic revision 1 and native Linux 2.6.32 behaviour.
 
 - **[Linux EXT2 implementation handbook](docs/EXT2-TECHNICAL-REFERENCE.md)** covers 45 chapters, from the block maps and inode fields to allocation, recovery, resizing and verification. [Open the illustrated PDF](docs/EXT2.pdf).
 - **[Build an 8 MiB volume from first principles](docs/EXT2-TECHNICAL-REFERENCE.md#31-a-volume-in-22-blocks)** and check it against the [independent image constructor](tests/image.hpp).
@@ -61,11 +61,11 @@ The default output is `build/EXT2.so`. The [ABI header](include/infiltratr/files
 
 ## 6. Qualification and limitations
 
-Run `make reference` to verify all three manifests. Run `make test` for the complete registered suite. Run `make early` and `make handbook` for the 1993 structure and printed examples, `make exchange` and `make wide-defaults` for independent media checks, and `make linux` for the original Linux driver in a virtual machine. The [test guide](tests/README.md) describes tool and cache requirements. The [branch workflow](https://github.com/Infiltrator-Projects/Filesystem-EXT2/actions/workflows/ext2-cxx20.yml?query=branch%3Arewrite%2Fext2-linux-reference) runs package, firmware and sanitiser checks independently.
+Run `make reference` to verify all three manifests. Run `make test` for the complete registered suite. Run `make early` and `make handbook` for the 1993 structure and printed examples, `make exchange` and `make wide-defaults` for independent media checks, and `make linux` for the original Linux driver in a virtual machine. The [test guide](tests/README.md) describes tool and cache requirements. The [main workflow](https://github.com/Infiltrator-Projects/Filesystem-EXT2/actions/workflows/ext2-cxx20.yml?query=branch%3Amain) runs package, firmware and sanitiser checks independently.
 
 The [baseline run](https://github.com/Infiltrator-Projects/Filesystem-EXT2/actions/runs/52709856806) exposed five gaps. The [first corrective run](https://github.com/Infiltrator-Projects/Filesystem-EXT2/actions/runs/52721178954) passed all eight jobs. Both EXT2 revisions now track writable mounts. Attribute enumeration, generation and reservation controls have live bindings. The formatter limits groups to 65,528 blocks for wide images. Both `make test` and `make check` run all registered cases.
 
-The Linux 2.6.32-5-amd64 guest exchanges ten volumes in two boots. Its 4 KiB page size limits native mounts to 1, 2 and 4 KiB. The 8–64 KiB cases use e2fsprogs. The 1993 check uses the archived i386 layout. The host supplies VFS services such as credentials, process access checks, virtual memory and quota enforcement. The test record distinguishes those duties from the on-disk EXT2 implementation. The release number remains 1.0.34 pending a separate release.
+The Linux 2.6.32-5-amd64 guest exchanges ten volumes in two boots. Its 4 KiB page size limits native mounts to 1, 2 and 4 KiB. The 8–64 KiB cases use e2fsprogs. The 1993 check uses the archived i386 layout. The host supplies VFS services such as credentials, process access checks, virtual memory and quota enforcement. The test record distinguishes those duties from the on-disk EXT2 implementation. The [1.0.35 driver qualification](https://github.com/Infiltrator-Projects/Filesystem-EXT2/actions/runs/52722904414) passed all 33 cases on both packaged builds, all 12 wide-block layouts and both Secure Boot sector sizes. The [release workflow](https://github.com/Infiltrator-Projects/Filesystem-EXT2/actions/workflows/native-release.yml) checks the versioned packages and verifies the published downloads.
 
 ## 7. Source and engineering records
 
