@@ -32,3 +32,7 @@ jobs:
           persist-credentials: false
       - name: Linux and BOOT exchange with both media origins
         run: bash tests/sparse-exchange.sh "$PWD/build/EXT2.so"
+      - name: Linux 2.6.32 reference kernel and period e2fsprogs
+        run: |
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 seabios cpio
+          bash tests/historical.sh build/cmake
