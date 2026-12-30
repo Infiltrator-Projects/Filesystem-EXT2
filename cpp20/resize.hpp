@@ -161,6 +161,8 @@ public:
         }
         int rc=tx.commit();
         if (rc) { v.poisoned=work.poisoned; return rc; }
+        v.release(v.debts);
+        v.debts=nullptr;
         static_cast<Geometry &>(v)=next;
         memcpy(v.super,work.super,1024);
         ++v.epoch;

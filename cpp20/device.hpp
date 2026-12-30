@@ -188,6 +188,8 @@ struct Volume final : Device, Geometry {
     IfsExt2MountOptions policy{0,0,0,0022,0};
     U32 alternate{},mountState{},nextGeneration{};
     bool mountedWrite{};
+    U32 reservedUid{},reservedGid{};
+    Byte *debts{};
     // Keep the complete original state, including a previous error. The
     // mount count wraps at 16 bits. Write time and mount time are unsigned.
     void superTime(Byte *s,U32 field) const {
@@ -248,9 +250,18 @@ struct Volume final : Device, Geometry {
         EXT_TRY(ifs_fs_host_options_v2(&host,"ext2",&data,&bytes));
         // A format request may still be attached to the host on remount.
         if (bytes==sizeof(IfsExt2FormatOptions) || bytes==sizeof(IfsExt2LayoutOptions)) return ok;
-        if (bytes!=sizeof(policy)) return invalid;
-        memcpy(&policy,data,sizeof(policy));
-        if (policy.flags & ~4095u || policy.umask & ~0777u ||
+        if (bytes==sizeof(IfsExt2LinuxMountOptions)) {
+            IfsExt2LinuxMountOptions args;
+            memcpy(&args,data,sizeof(args));
+            policy=args.base;
+            reservedUid=args.reserved_uid;
+            reservedGid=args.reserved_gid;
+        } else {
+            if (bytes!=sizeof(policy)) return invalid;
+            memcpy(&policy,data,sizeof(policy));
+            if (policy.flags&(IFS_EXT2_RESUID|IFS_EXT2_RESGID)) return invalid;
+        }
+        if (policy.flags & ~0x1ffffu || policy.umask & ~0777u ||
             ((policy.flags&IFS_EXT2_GRPID) && (policy.flags&IFS_EXT2_SYSVGROUPS)) ||
             ((policy.flags&IFS_EXT2_RESTORE_PRIMARY) && (!policy.superblock_1k || readonly())) ||
             ((policy.flags&IFS_EXT2_NOATIME) && (policy.flags&IFS_EXT2_STRICTATIME)))
@@ -268,8 +279,8 @@ struct Volume final : Device, Geometry {
         put16(high,id>>16);
     }
     bool privilegedBlocks() const {
-        return !policy.uid || policy.uid==u16(super+80) ||
-               (u16(super+82) && policy.gid==u16(super+82));
+        return !policy.uid || policy.uid==reservedUid ||
+               (reservedGid && policy.gid==reservedGid);
     }
     // A hash only selects a candidate. Validate its current inode and
     // compare complete attribute records before sharing anything.
@@ -289,6 +300,7 @@ struct Volume final : Device, Geometry {
         }
     }
     ~Volume() {
+        release(debts);
         while (windows) {
             auto *r=windows;
             windows=r->next;
@@ -314,6 +326,12 @@ struct Volume final : Device, Geometry {
         U32 defaults=revision ? u32(super+256) : 0;
         if ((defaults&2) && !(policy.flags&IFS_EXT2_SYSVGROUPS)) policy.flags|=IFS_EXT2_GRPID;
         if (defaults&16) policy.flags|=IFS_EXT2_NO_UID32;
+        if (policy.flags&IFS_EXT2_DISK_DEFAULTS) {
+            if (!(defaults&4)) policy.flags|=IFS_EXT2_NO_USER_XATTR;
+            if (!(defaults&8)) policy.flags|=IFS_EXT2_NO_ACL;
+        }
+        if (!(policy.flags&IFS_EXT2_RESUID)) reservedUid=u16(super+80);
+        if (!(policy.flags&IFS_EXT2_RESGID)) reservedGid=u16(super+82);
         if (!policy.superblock_1k) return ok;
         if (pos%bs || pos/bs>=blocks || pos/bs<=first) return invalid;
         U32 group=groupOf(pos/bs);

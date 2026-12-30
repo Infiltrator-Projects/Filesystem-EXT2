@@ -37,6 +37,13 @@ typedef struct {
 #define IFS_EXT2_NO_RESERVATION 0x200u
 #define IFS_EXT2_NO_USER_XATTR  0x400u
 #define IFS_EXT2_NO_ACL         0x800u
+#define IFS_EXT2_OLDALLOC       0x1000u
+#define IFS_EXT2_MINIX_DF       0x2000u
+#define IFS_EXT2_RESUID         0x4000u
+#define IFS_EXT2_RESGID         0x8000u
+/* Select the superblock defaults for user_xattr and acl. Without this flag
+ * both are available unless explicitly switched off above. */
+#define IFS_EXT2_DISK_DEFAULTS  0x10000u
 typedef struct {
     uint32_t flags;
     uint32_t uid, gid;
@@ -45,4 +52,11 @@ typedef struct {
      * Zero selects the primary. Restoration requires the separate flag. */
     uint32_t superblock_1k;
 } IfsExt2MountOptions;
+
+/* Optional resuid and resgid overrides, selected separately in base.flags.
+ * The shorter mount record remains valid when neither override is requested. */
+typedef struct {
+    IfsExt2MountOptions base;
+    uint32_t reserved_uid, reserved_gid;
+} IfsExt2LinuxMountOptions;
 #endif

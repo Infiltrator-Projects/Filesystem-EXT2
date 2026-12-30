@@ -49,6 +49,10 @@ inline int exchange(int argc,char **argv){
     if(mode=="grow" || mode=="guest"){
         d.expect("/from-linux",0,"guest");d.expect("/from-link",0,"guest");
         NEED(a.find("from-linux")==a.find("from-hard"));
+        if(!a.at(SB+76)){
+            U ino=a.find("allocation");
+            NEED(ino>a.at(SB+40) && (a.half(a.inode(ino))&0170000)==0040000);
+        }
         if(a.entry(2,"linux-control")){
             d.expectAttr("/linux-control","user.first","a");
             d.expectAttr("/linux-control","user.second","b");

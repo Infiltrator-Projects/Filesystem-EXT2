@@ -31,10 +31,13 @@ static const Case suite[]={
     {"P03","integration","host policy","Cancellation and failed rollback",interrupted},
     {"P04","integration","host policy","Two sector sizes, GPT and 144 planned format sizes",partitions},
     {"S01","lifecycle","super.c","Writable mount count, mount time and clean state while live",lifecycle},
-    {"S05","lifecycle","super.c","Mount rollback, retry, overflow and pre-existing error states",mountTransitions},
     {"S02","controls","xattr.c","Enumerate extended attribute keys",enumeration},
     {"S03","controls","ioctl.c","Get and persist inode generation",generation},
     {"S04","controls","ioctl.c","Set, clamp and disable a reservation window",reservations},
+    {"S05","lifecycle","super.c","Mount rollback, retry, overflow and pre-existing error states",mountTransitions},
+    {"S06","controls","super.c","Native statfs, minixdf, bsddf, resuid and resgid",accounting},
+    {"A02","objects","ialloc.c","Orlov, topdir, oldalloc and non-directory group probing",groupSelection},
+    {"A03","controls","balloc.c","Reserved windows cannot strand free blocks",lastBlocks},
 };
 int main(int argc,char **argv) try {
     if(argc==2 && string(argv[1])=="--list") {

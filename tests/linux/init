@@ -50,9 +50,13 @@ else
         echo "ORIGIN $dev"
         if [ "$x" = f ] || [ "$x" = b ]; then /observe "$dev" before; fi
         opts=user_xattr,reservation
+        if [ "$x" = a ]; then opts=$opts,orlov,minixdf; fi
+        if [ "$x" = b ]; then opts=$opts,oldalloc,bsddf; fi
         if [ "$x" = f ]; then opts=$opts,acl; fi
         $b mount -t ext2 -o "$opts" "$dev" /mnt
         if [ "$x" = f ] || [ "$x" = b ]; then /observe "$dev" open; fi
+        if [ "$x" = a ]; then /observe "$dev" placement; fi
+        if [ "$x" = b ]; then /observe "$dev" legacy; fi
         if [ "$x" = f ]; then /observe; fi
         if [ -e /mnt/alias ]; then
             test "$($b cat /mnt/relative)" = native

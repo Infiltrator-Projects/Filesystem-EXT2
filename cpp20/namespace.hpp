@@ -2,6 +2,80 @@
 #pragma once
 #include "attributes.hpp"
 namespace ext2 {
+// Group choice follows fs/ext2/ialloc.c. The lease serialises bitmap claims.
+// Use exact counters from the staged descriptor pages. A full group can
+// still accommodate an inode whose data must go elsewhere.
+inline int inodeGroup(Mutation &tx,const Inode &parent,bool isDir,U32 &group) {
+    Volume &v=tx.v;
+    const U32 home=(parent.number-1)/v.ipg, count=v.groups;
+    group=home;
+    if (!u32(tx.sb+16)) return full;
+    if (count==1) return ok;
+    Group g;
+    auto available=[&]() { return u16(g.d+14) && u16(g.d+12); };
+    if (!isDir) {
+        EXT_TRY(g.load(tx,home));
+        if (available()) return ok;
+        group=(U64(home)+parent.number)%count;
+        for (U64 step=1;step<count;step*=2) {
+            group=(group+step)%count;
+            EXT_TRY(g.load(tx,group));
+            if (available()) return ok;
+        }
+        // reserve() performs the final circular search for any free inode.
+        group=(home+1)%count;
+        return ok;
+    }
+    const U32 avgInodes=u32(tx.sb+16)/count, avgBlocks=u32(tx.sb+12)/count;
+    const bool legacy=v.policy.flags&IFS_EXT2_OLDALLOC;
+    const bool top=parent.number==2 || (parent.flags()&topDir);
+    if (!legacy && !v.debts) {
+        v.debts=static_cast<Byte *>(v.allocate(count));
+        if (!v.debts) return oom;
+        memset(v.debts,0,count);
+    }
+    U32 start=home;
+    if (!legacy && top) {
+        U32 seed=0;
+        if (ifs_fs_host_random_bytes_v2(&v.host,&seed,sizeof(seed))!=ok)
+            seed=v.nextGeneration;
+        start=seed%count;
+    }
+    U32 best=UINT32_MAX,mostBlocks=0,fewestDirs=v.ipg,dirs=0,alternate=UINT32_MAX;
+    for (U32 i=0;i<count;++i) {
+        U32 k=legacy ? i : U32((U64(start)+i)%count);
+        EXT_TRY(g.load(tx,k));
+        const U32 b=u16(g.d+12),n=u16(g.d+14),d=u16(g.d+16);
+        dirs+=d;
+        if (!n || n<avgInodes) continue;
+        if (alternate==UINT32_MAX) alternate=k;
+        if (legacy) {
+            if (best==UINT32_MAX || b>mostBlocks) { best=k; mostBlocks=b; }
+        } else if (top && b>=avgBlocks && d<fewestDirs) {
+            best=k; fewestDirs=d;
+        }
+    }
+    if (best!=UINT32_MAX) { group=best; return ok; }
+    if (!legacy && !top) {
+        // Orlov balances directory density against recent placement debt.
+        if (!dirs) dirs=1;
+        const U32 perDir=(v.blocks-u32(tx.sb+12))/dirs;
+        const U32 maxDirs=dirs/count+v.ipg/16;
+        U32 limit=least(255,least(v.ipg/64,v.bpg/(perDir<256 ? 256 : perDir)));
+        if (!limit) limit=1;
+        for (U32 i=0;i<count;++i) {
+            U32 k=(U64(home)+i)%count;
+            EXT_TRY(g.load(tx,k));
+            if (!u16(g.d+14) || v.debts[k]>=limit || u16(g.d+16)>=maxDirs ||
+                u16(g.d+14)+v.ipg/4<avgInodes || u16(g.d+12)+v.bpg/4<avgBlocks)
+                continue;
+            group=k;
+            return ok;
+        }
+    }
+    group=alternate==UINT32_MAX ? start : alternate;
+    return ok;
+}
 inline int addAt(Mutation &tx,Inode &parent,Name name,U32 type,
                  const char *target=nullptr,Inode *alias=nullptr) {
     if (!type || type>socket || (type==link && !target && !alias)) return invalid;
@@ -17,8 +91,11 @@ inline int addAt(Mutation &tx,Inode &parent,Name name,U32 type,
         alias->touch(v,false);
         return dir.insert(name,*alias);
     }
-    U32 ino;
-    EXT_TRY(Allocator(tx).reserve(true,(parent.number-1)/v.ipg,ino,type==directory));
+    U32 ino,group;
+    EXT_TRY(inodeGroup(tx,parent,type==directory,group));
+    EXT_TRY(Allocator(tx).reserve(true,group,ino,type==directory));
+    tx.debtGroup=(ino-1)/v.ipg;
+    tx.directoryClaim=type==directory;
     EXT_TRY(child.load(tx,ino,true));
     Byte *p=child.raw;
     U32 generation=v.freshGeneration(u32(p+100));

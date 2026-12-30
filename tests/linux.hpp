@@ -114,6 +114,10 @@ inline void enumeration(){
     NEED(listed(d,"/other")==std::vector<string>({"security.label"}) && listed(d,"/group").empty());
     NEED(mod->meta->get_xattr(d.v,"/hello","user.second",nullptr,0,&n)==IFS_FS_UNSUPPORTED);
     NEED(mod->meta->get_acl(d.v,"/group",nullptr,0,&n)==IFS_FS_UNSUPPORTED);
+    d.close();opts.uid=0;opts.flags=IFS_EXT2_DISK_DEFAULTS;d.open();
+    NEED(listed(d,"/hello")==std::vector<string>({"security.label","trusted.hidden"}));
+    NEED(listed(d,"/group").empty());d.close();
+    d.im.put(SB+256,12);d.open();NEED(listed(d,"/hello").size()==4 && listed(d,"/group").size()==2);
     d.close();
 }
 inline void generation(){
@@ -181,4 +185,76 @@ inline void reservations(){
     d.writable();opts.flags=IFS_EXT2_NO_RESERVATION;d.open();
     NEED(op->set_reservation(d.v,"/hello",1)==IFS_FS_UNSUPPORTED);
     d.write("/hello",2048,"Z");NEED(op->get_reservation(d.v,"/hello",&n)==IFS_FS_UNSUPPORTED);d.close();
+}
+
+inline void accounting(){
+    auto op=nativeOperations();
+    for(U rev:{0,1}){
+        Disk d(specimen(rev));auto &a=d.im;
+        a.put(SB+8,25);d.open();IfsExt2Statfs info{};
+        NEED(op->statfs(d.v,nullptr)==IFS_FS_INVALID);
+        OK(op->statfs(d.v,&info));
+        NEED(info.type==0xef53 && info.block_bytes==1024 && info.name_max==255);
+        NEED(info.blocks==8192-1-2-2-16 && info.free_blocks==8169 && info.available_blocks==8144);
+        NEED(info.inodes==128 && info.free_inodes==117 && info.fsid[0]==(a.at(SB+104)^a.at(SB+112)));
+        NEED(info.fsid[1]==(a.at(SB+108)^a.at(SB+116)));
+        d.create("/data");d.write("/data",0,"x");OK(op->statfs(d.v,&info));
+        NEED(info.free_blocks==8168 && info.available_blocks==8143 && info.free_inodes==116);
+        d.close();IfsExt2LinuxMountOptions opts{};opts.base.flags=IFS_EXT2_MINIX_DF;
+        a.put(SB+8,8170);d.options(opts);d.open();OK(op->statfs(d.v,&info));
+        NEED(info.blocks==8192 && info.free_blocks==8168 && !info.available_blocks);
+        d.close();opts.base.uid=123456;opts.base.gid=333;
+        opts.base.flags=IFS_EXT2_RESUID;opts.reserved_uid=123456;
+        d.open();d.write("/data",1024,"x");d.close();
+        opts.base.flags=IFS_EXT2_RESGID;opts.reserved_gid=333;d.open();d.write("/data",2048,"y");d.close();
+        opts.reserved_gid=0;opts.base.gid=0;d.open();
+        NEED(mod->fs->write(d.v,"/data",3072,"z",1)==IFS_FS_NO_SPACE);
+        d.close();NEED(!a.at(SB+80));
+        d.options(opts.base);NEED(d.attempt()==IFS_FS_INVALID && !d.v && !d.live);
+    }
+}
+inline void groupSelection(){
+    // Four identical 1024-block groups. The root costs one block in group 0.
+    for(U legacy:{0u,IFS_EXT2_OLDALLOC}){
+        Disk d(Image(16*MiB));auto opt=profile(1,4096,128,0);
+        opt.blocks_per_group=1024;opt.format.inodes_per_group=128;
+        d.options(opt);d.format();auto &a=d.im;NEED(a.groups()==4);
+        IfsExt2MountOptions opts{};opts.flags=legacy;d.options(opts);
+        d.open();d.create("/tree",2);
+        auto group=[](U n){return (n-1)/128;};
+        U tree=a.find("tree"),g=group(tree);NEED(g>0);
+        d.create("/tree/sub",2);U sub=a.find("sub",tree);
+        if(legacy){
+            NEED(g==1 && group(sub)==2);
+        }else{
+            NEED(group(sub)==g);
+            // A two-directory debt reaches min(1024/256,128/64).
+            d.create("/tree/spill",2);NEED(group(a.find("spill",tree))!=g);
+            d.create("/tree/file");NEED(group(a.find("file",tree))==g);
+            d.create("/tree/repaid",2);NEED(group(a.find("repaid",tree))==g);
+            d.flags("/tree",0x20000);d.create("/tree/top",2);
+            NEED(group(a.find("top",tree))!=g);
+        }
+        d.scrub();d.close();a.counts();
+    }
+    // Exhaust only the root inode map. The first quadratic probe from
+    // group zero and parent inode two visits group three.
+    Disk d(Image(16*MiB));auto opt=profile(1,4096,128,0);
+    opt.blocks_per_group=1024;opt.format.inodes_per_group=32;
+    d.options(opt);d.format();d.open();
+    for(U i=0;i<22;++i)d.create(("/n"+std::to_string(i)).c_str());
+    NEED(!d.im.half(d.im.gd()+14));d.create("/elsewhere");
+    NEED((d.im.find("elsewhere")-1)/32==3);d.scrub();d.close();
+}
+inline void lastBlocks(){
+    Image a=specimen(1);a.b.resize(32*KiB);a.put(SB+4,32);
+    a.put(SB+12,9);a.h(a.gd()+12,9);
+    for(U i=31;i<8192;i++)a.mark(3072,i,true);
+    Disk d(std::move(a));d.open();auto op=nativeOperations();
+    d.create("/x");d.create("/y");OK(op->set_reservation(d.v,"/x",9));
+    d.write("/x",0,"x");NEED(d.im.at(SB+12)==8);
+    d.write("/y",0,string(8192,'y'));NEED(!d.im.at(SB+12));
+    NEED(mod->fs->write(d.v,"/x",1024,"x",1)==IFS_FS_NO_SPACE);
+    OK(mod->fs->remove(d.v,"/y"));d.write("/x",1024,"y");
+    d.remount();d.expect("/x",1024,"y");d.scrub();d.close();
 }

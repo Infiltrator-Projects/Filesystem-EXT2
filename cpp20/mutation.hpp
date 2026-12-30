@@ -90,6 +90,8 @@ public:
     Volume &v;
     Byte sb[1024]{};
     U32 hint,orphan{},truncated{},retired{};
+    U32 debtGroup{UINT32_MAX};
+    bool directoryClaim{};
     // Only a regular file's mapping uses a reservation. Keep speculative
     // changes local to this transaction until its last barrier succeeds.
     int reservation(U32 number,Reservation *&out) {
@@ -187,6 +189,11 @@ public:
         v.compat=u32(sb+92);
         v.roCompat=u32(sb+100);
         v.hint=hint;
+        if (v.debts && debtGroup<v.groups) {
+            Byte &debt=v.debts[debtGroup];
+            if (directoryClaim) { if (debt<255) ++debt; }
+            else if (debt) --debt;
+        }
         if (current) *current=pending;
         if (fresh) {
             pending.next=v.windows;

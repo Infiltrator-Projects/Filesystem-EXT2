@@ -7,6 +7,13 @@
 extern "C" {
 #endif
 
+/* Linux statfs units are whole filesystem blocks. Common V2's volume query
+ * still reports the physical size and free space in bytes. */
+typedef struct {
+    uint32_t type, block_bytes, name_max, fsid[2];
+    uint32_t blocks, free_blocks, available_blocks, inodes, free_inodes;
+} IfsExt2Statfs;
+
 /* Optional EXT2-only suffix to the size-versioned metadata group. Ordinary
  * Common V2 consumers continue to read just the unmodified prefix. No private
  * xattr names, new group bits, exported symbols or on-disk fields are used.
@@ -31,6 +38,7 @@ typedef struct {
      * the mounted inode, in filesystem blocks. UNSUPPORTED maps to ENOTTY. */
     int (*get_reservation)(void *volume, const char *path, uint32_t *blocks);
     int (*set_reservation)(void *volume, const char *path, uint32_t blocks);
+    int (*statfs)(void *volume, IfsExt2Statfs *out);
 } IfsExt2NativeV2;
 
 static inline const IfsExt2NativeV2 *ifs_ext2_native_v2(const IfsFsModuleApiV2 *api)
@@ -46,7 +54,7 @@ static inline const IfsExt2NativeV2 *ifs_ext2_native_v2(const IfsFsModuleApiV2 *
     native=(const IfsExt2NativeV2 *)(const void *)g;
     if (native->tag!=IFS_EXT2_NATIVE_TAG || native->version!=IFS_EXT2_NATIVE_VERSION ||
         !native->list_xattr || !native->get_generation || !native->set_generation ||
-        !native->get_reservation || !native->set_reservation) return NULL;
+        !native->get_reservation || !native->set_reservation || !native->statfs) return NULL;
     return native;
 }
 #ifdef __cplusplus

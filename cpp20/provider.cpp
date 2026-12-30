@@ -6,6 +6,29 @@ namespace ext2 {
 static int query(void *id,IfsFsVolumeInfoV2 *out) {
     return session(id,[&](Volume &v){return v.describe(out);});
 }
+// Linux 2.6.32 ext2_statfs uses an estimate for reporting overhead.
+// Allocation uses real bitmap ownership, including reserved GDT pages.
+static int statfs(void *id,IfsExt2Statfs *out) {
+    if (!out) return invalid;
+    return session(id,[&](Volume &v){
+        Mutation tx(v);
+        U64 overhead=v.first+U64(v.groups)*(2+v.tableBlocks),blocks=0,inodes=0;
+        for (U32 i=0;i<v.groups;++i) {
+            Group g;
+            EXT_TRY(g.load(tx,i));
+            if (v.hasSuper(i)) overhead+=1+v.descriptors;
+            blocks+=u16(g.d+12);
+            inodes+=u16(g.d+14);
+        }
+        if (v.policy.flags&IFS_EXT2_MINIX_DF) overhead=0;
+        if (overhead>v.blocks || blocks>v.blocks || inodes>v.inodes) return corrupt;
+        U32 reserved=u32(v.super+8);
+        *out={0xef53,v.bs,255,{u32(v.super+104)^u32(v.super+112),
+              u32(v.super+108)^u32(v.super+116)},U32(v.blocks-overhead),U32(blocks),
+              blocks>reserved ? U32(blocks-reserved) : 0,v.inodes,U32(inodes)};
+        return ok;
+    });
+}
 static int label(void *id,char *dst,U32 cap,U32 *bytes) {
     if (!bytes || !dst) return invalid;
     *bytes=0;
@@ -134,7 +157,7 @@ static const IfsExt2NativeV2 meta{
     {{2,sizeof(meta),IFS_FS_GROUP_METADATA,0,IFS_FS_META_ALL},
      getMetadata,setMetadata,symlink,readlink,hardlink,getAttr,setAttr,getAcl,setAcl},
     IFS_EXT2_NATIVE_TAG,IFS_EXT2_NATIVE_VERSION,
-    listAttr,getGeneration,setGeneration,getReservation,setReservation};
+    listAttr,getGeneration,setGeneration,getReservation,setReservation,statfs};
 static const IfsFsVolumeOpsV2 vol{{2,sizeof(vol),IFS_FS_GROUP_VOLUME,0,IFS_FS_VOLUME_ALL},
     query,label,setLabel,sync,resize,check,repair,scrub,discard,mkfs};
 static const IfsFsDefragOpsV2 defrag{{2,sizeof(defrag),IFS_FS_GROUP_DEFRAG,0,IFS_FS_DEFRAG_ALL},

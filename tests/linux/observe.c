@@ -17,9 +17,9 @@ static int controls(int returned){
         REQUIRE(f>=0 && !ctl(f,0x80087601,&gen) && gen==0x2468ace0);
         SAY("LINUX S03 returned generation=0x2468ace0\n");
     }else{
-    REQUIRE(f>=0 && call(1,f,(long)"x",1,0,0)==1);
-    REQUIRE(!call(188,(long)file,(long)"user.first",(long)"a",1,0));
-    REQUIRE(!call(188,(long)file,(long)"user.second",(long)"b",1,0));
+        REQUIRE(f>=0 && call(1,f,(long)"x",1,0,0)==1);
+        REQUIRE(!call(188,(long)file,(long)"user.first",(long)"a",1,0));
+        REQUIRE(!call(188,(long)file,(long)"user.second",(long)"b",1,0));
     }
     char list[128]={0};
     long n=call(194,(long)file,(long)list,sizeof list,0,0);
@@ -68,6 +68,30 @@ static int controls(int returned){
     SAY("LINUX S04 window=32,1027,0\n");
     REQUIRE(!call(3,f,0,0,0,0));return 0;
 }
+static u32 word(const unsigned char *p){
+    return (u32)p[0]|((u32)p[1]<<8)|((u32)p[2]<<16)|((u32)p[3]<<24);
+}
+static int allocation(const unsigned char *b,int legacy){
+    // Two classic 32 MiB revision-0 volumes mounted with different policies.
+    unsigned long fs[32]={0},st[32]={0};
+    u32 blocks=word(b+4),ipg=word(b+40);
+    REQUIRE(blocks==32768 && word(b+32)==8192 && word(b+24)==0 && ipg);
+    REQUIRE(!call(137,(long)"/mnt",(long)fs,0,0,0));
+    REQUIRE(fs[0]==0xef53 && fs[1]==1024 && fs[8]==255);
+    // Four groups, each with a superblock, one descriptor, two bitmaps
+    // and ipg/8 inode table blocks. One block precedes group zero.
+    u32 overhead=1+4*(4+ipg/8);
+    REQUIRE(fs[2]==blocks-(legacy?overhead:0));
+    REQUIRE(fs[3]==word(b+12) && fs[4]==fs[3]-word(b+8));
+    REQUIRE(fs[5]==word(b) && fs[6]==word(b+16));
+    const char *name="/mnt/allocation";
+    REQUIRE(!call(83,(long)name,0755,0,0,0) && !call(4,(long)name,(long)st,0,0,0));
+    unsigned long group=(st[1]-1)/ipg;
+    REQUIRE(group>0 && group<4 && (!legacy || group==1));
+    if(legacy)SAY("LINUX A02 oldalloc and S06 bsddf\n");
+    else SAY("LINUX A02 Orlov and S06 minixdf\n");
+    return 0;
+}
 static int sample(const char *dev,char phase){
     long fd=call(2,(long)dev,0,0,0,0);
     unsigned char b[1024];
@@ -75,6 +99,7 @@ static int sample(const char *dev,char phase){
     int count=b[52]+256*b[53],valid=b[58]&1;
     u32 mount=(u32)b[44]+((u32)b[45]<<8)+((u32)b[46]<<16)+((u32)b[47]<<24);
     REQUIRE(b[56]==83 && b[57]==239);
+    if(phase=='l' || phase=='p')return allocation(b,phase=='l');
     if(phase=='b'){
         REQUIRE(count==0 && valid && !mount);
     }else{
