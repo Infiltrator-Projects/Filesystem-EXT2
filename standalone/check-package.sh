@@ -57,12 +57,8 @@ fi
   echo 'Debian package identity, profile or source revision mismatch' >&2; exit 1;
 }
 # The publishing runner owns its own isolated scratch directory.
-scratch=/Temporary
-if [[ ${GITHUB_ACTIONS:-} == true && -n ${RUNNER_TEMP:-} ]]; then
-  scratch=$RUNNER_TEMP
-elif [ ! -d /Temporary ]; then
-  if [ "$(id -u)" -eq 0 ]; then install -d -m 1777 /Temporary; else sudo install -d -m 1777 /Temporary; fi
-fi
+scratch=${TMPDIR:-/tmp}
+if [[ -d /Temporary && ! -L /Temporary && -w /Temporary ]]; then scratch=/Temporary; fi
 [[ $scratch == /* && -d $scratch && ! -L $scratch && -w $scratch ]] || { echo "Invalid package workspace" >&2; exit 1; }
 work=$(mktemp -d "$scratch/ext2.XXXXXXXX")
 export TMPDIR="$work" TMP="$work" TEMP="$work"
@@ -83,13 +79,10 @@ readelf -h "$so" | grep -Fq 'Advanced Micro Devices X86-64' || {
 nm -D --defined-only "$so" | awk -v symbol="$abi" '$NF == symbol { found=1 } END { exit !found }' || {
   echo "Required native Common ABI missing: $abi" >&2; exit 1;
 }
-while IFS= read -r needed; do
-  [[ -n "$needed" ]] || continue
-  case "$needed" in
-    libc.so.6|libpthread.so.0|libm.so.6|ld-linux-x86-64.so.2|libcrypto.so.3|libsqlite3.so.0|libstdc++.so.6|libgcc_s.so.1) ;;
-    *) echo "Unexpected filesystem runtime dependency: $needed" >&2; exit 1 ;;
-  esac
-done < <(readelf -d "$so" | sed -nE 's/.*\(NEEDED\).*Shared library: \[([^]]+)\].*/\1/p')
+bash "$root/tests/check-single-driver.sh" "$so"
+[[ -z "$(dpkg-deb -f "$package" Depends Pre-Depends)" ]] || {
+  echo "Unexpected Debian runtime dependency" >&2; exit 1;
+}
 [[ "$(dpkg-deb -f "$package" X-Infiltrator-Resource-SHA256)" == "$(sha256sum "$so" | cut -d' ' -f1)" &&
    "$(dpkg-deb -f "$package" X-Infiltrator-PDF-SHA256)" == "$(sha256sum "$pdf" | cut -d' ' -f1)" ]] || {
   echo 'Package SO or manual checksum mismatch' >&2; exit 1;

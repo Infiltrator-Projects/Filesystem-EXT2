@@ -8,11 +8,9 @@ cd "$root"
 package="infiltrator-${repository,,}"
 version=$(tr -d '\r\n' < VERSION)
 [[ $version =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]] || { echo 'Invalid VERSION' >&2; exit 1; }
-if [ ! -d /Temporary ]; then
-  if [ "$(id -u)" -eq 0 ]; then install -d -m 1777 /Temporary; else sudo install -d -m 1777 /Temporary; fi
-fi
-[ -d /Temporary ] && [ ! -L /Temporary ] && [ -w /Temporary ] || { echo "Invalid /Temporary workspace" >&2; exit 1; }
-work=$(mktemp -d /Temporary/ext2.XXXXXXXX)
+scratch=${TMPDIR:-/tmp}
+if [[ -d /Temporary && ! -L /Temporary && -w /Temporary ]]; then scratch=/Temporary; fi
+work=$(mktemp -d "$scratch/ext2.XXXXXXXX")
 export TMPDIR="$work" TMP="$work" TEMP="$work"
 trap 'rm -rf -- "$work"' EXIT
 revision() {
@@ -20,23 +18,10 @@ revision() {
   else git -C "$root" rev-parse HEAD; fi
 }
 check_tools() {
-  local missing=0 cmd
-  for cmd in cc c++ make cmake git readelf nm dpkg-deb dpkg-query pkg-config sha256sum tar gzip; do
-    command -v "$cmd" >/dev/null 2>&1 || { echo "Missing tool $cmd" >&2; missing=1; }
+  local cmd
+  for cmd in cc c++ readelf nm dpkg-deb sha256sum; do
+    command -v "$cmd" >/dev/null || { echo "Missing build tool $cmd" >&2; return 1; }
   done
-  if [[ -f /var/lib/dpkg/status ]]; then
-    for cmd in build-essential binutils cmake git pkg-config libssl-dev libsqlite3-dev dpkg-dev; do
-      [[ $(dpkg-query -W -f='${Status}' "$cmd" 2>/dev/null || true) == 'install ok installed' ]] || { echo "Missing package $cmd" >&2; missing=1; }
-    done
-  else
-    # Builds in a compiler sysroot have no Debian status file.
-    pkg-config --exists openssl sqlite3 || missing=1
-  fi
-  if ((missing)); then
-    [[ $1 == install ]] || { echo 'Missing native EXT2 build prerequisites' >&2; exit 1; }
-    if ((EUID != 0)); then sudo apt-get update; sudo apt-get install -y --no-install-recommends build-essential binutils cmake git pkg-config libssl-dev libsqlite3-dev dpkg-dev;
-    else apt-get update; apt-get install -y --no-install-recommends build-essential binutils cmake git pkg-config libssl-dev libsqlite3-dev dpkg-dev; fi
-  fi
 }
 require_standalone_driver() {
   # Packaging tools run on the build host. The filesystem has no host runtime.

@@ -21,11 +21,12 @@ inline int setMetadata(void *id,const char *path,const IfsFsMetadataV2 *in) {
         EXT_TRY(resolve(tx,path,n));
         Byte *p=n.raw;
         U32 mask=in->mask;
-        if ((n.flags()&immutable) && mask!=IFS_FS_METADATA_ATTRIBUTES) return denied;
+        if ((n.flags()&protectedFlags) && mask!=IFS_FS_METADATA_ATTRIBUTES) return denied;
         if (mask&IFS_FS_METADATA_ATTRIBUTES) {
-            constexpr U32 allowed=1|2|8|immutable|appendOnly|64|128|0x4000|0x8000|0x10000;
-            if ((in->attributes^n.flags())&~allowed) return unsupported;
-            put32(p+32,in->attributes);
+            // Structural flags (e.g. an HTree) belong to the filesystem.
+            if (in->attributes & ~(userFlags|n.flags())) return unsupported;
+            U32 value=maskFlags(n.type,in->attributes & userFlags);
+            put32(p+32,(n.flags() & ~userFlags)|value);
         }
         if (mask&IFS_FS_METADATA_MODE) EXT_TRY(Attributes(tx,n).changeMode(in->mode));
         if (mask&IFS_FS_METADATA_OWNER) { put16(p+2,in->owner); put16(p+120,in->owner>>16); }

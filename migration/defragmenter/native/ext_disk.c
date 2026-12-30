@@ -4,9 +4,6 @@
 #include "ld_io.h"
 #include "ld_runtime.h"
 
-#include "infiltratr/arithmetic.h"
-#include "infiltratr/core.h"
-#include "infiltratr/endian.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -94,17 +91,17 @@ static void set_error_errno(char **error, const char *prefix)
 
 static uint16_t le16(const uint8_t *p)
 {
-    return infiltratr_load_le16(p);
+    return (uint16_t)(p[0] | (uint16_t)p[1] << 8);
 }
 
 static uint32_t le32(const uint8_t *p)
 {
-    return infiltratr_load_le32(p);
+    return le16(p) | ((uint32_t)le16(p+2) << 16);
 }
 
 static uint64_t le64(const uint8_t *p)
 {
-    return infiltratr_load_le64(p);
+    return le32(p) | ((uint64_t)le32(p+4) << 32);
 }
 
 static void put_le16(uint8_t *p, uint16_t value)
@@ -628,7 +625,7 @@ static int load_inode_bitmap(ExtFs *fs, uint32_t group, char **error)
 static int read_group_descriptors(ExtFs *fs, char **error)
 {
     uint64_t total64 = 0U;
-    if (!infiltratr_u64_multiply_checked(fs->group_count, fs->desc_size, &total64) ||
+    if (__builtin_mul_overflow(fs->group_count, fs->desc_size, &total64) ||
         total64 == 0U || total64 > SIZE_MAX ||
         total64 > EXT_MAX_GROUP_DESCRIPTOR_BYTES) {
         set_error(error, "EXT group descriptor table exceeds the bounded native reader");
@@ -731,10 +728,10 @@ static int inode_offset(const ExtFs *fs, uint32_t ino,
     uint64_t found = 0U;
     uint64_t filesystem_bytes = 0U;
     if (table >= fs->blocks_count ||
-        !infiltratr_u64_multiply_checked(table, fs->block_size, &table_byte) ||
-        !infiltratr_u64_multiply_checked(index, fs->inode_size, &index_byte) ||
-        !infiltratr_u64_add_checked(table_byte, index_byte, &found) ||
-        !infiltratr_u64_multiply_checked(fs->blocks_count, fs->block_size,
+        __builtin_mul_overflow(table, fs->block_size, &table_byte) ||
+        __builtin_mul_overflow(index, fs->inode_size, &index_byte) ||
+        __builtin_add_overflow(table_byte, index_byte, &found) ||
+        __builtin_mul_overflow(fs->blocks_count, fs->block_size,
                                     &filesystem_bytes) ||
         found > filesystem_bytes ||
         fs->inode_size > filesystem_bytes - found) {

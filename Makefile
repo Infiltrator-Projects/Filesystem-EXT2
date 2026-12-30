@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# CMake owns the installed V2-only EXT2.so. This Makefile additionally tests
+# The default build needs only the compiler toolchain. Tests additionally cover
 # the historical C adapter in a freestanding, no-import binary for host adapters.
 CC ?= cc
 CFLAGS ?= -std=c11 -O2 -Wall -Wextra -Werror
@@ -12,10 +12,8 @@ INCS := -I$(NATIVE)/core -I$(NATIVE)/module
 all: $(OUT)/EXT2.so
 $(OUT):
 	mkdir -p "$(OUT)"
-$(OUT)/EXT2.so: CMakeLists.txt VERSION $(wildcard cpp20/* include/*.h module/*.h) module/standalone.c module/v2-only.map | $(OUT)
-	cmake -S . -B "$(OUT)/cmake" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
-	cmake --build "$(OUT)/cmake" --target ext-ext2-driver --parallel 2
-	cp "$(OUT)/cmake/EXT2.so" "$@"
+$(OUT)/EXT2.so: CMakeLists.txt VERSION $(wildcard cpp20/* include/*.h include/infiltratr/*.h module/*.h standalone/build.sh tests/check*.sh) module/standalone.c module/v2-only.map | $(OUT)
+	bash standalone/build.sh --output "$@"
 $(OUT)/EXT2-engine.so: $(CORE) $(ENGINE) $(NATIVE)/module/ext2_module.h | $(OUT)
 	$(CC) $(CFLAGS) $(INCS) -fPIC -ffreestanding -fno-builtin -fno-stack-protector -fvisibility=hidden \
 	  -nostdlib -shared -Wl,-z,defs -Wl,-z,relro -Wl,-z,now \

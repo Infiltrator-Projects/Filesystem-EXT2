@@ -148,6 +148,46 @@ static void unlink_open(void) {
     reopen();
     read_back("/held",0,"other",5);
 }
+static void check_flags(const char *path,uint32_t expected) {
+    IfsFsMetadataV2 m={.structure_bytes=sizeof(m)};
+    OK(meta->get(v,path,&m));
+    if(m.attributes!=expected) {
+        fprintf(stderr,"%s flags %#x expected %#x\n",path,m.attributes,expected);
+        exit(2);
+    }
+}
+static void flags_test(void) {
+    IfsFsMetadataV2 m={.structure_bytes=sizeof(m),.mask=IFS_FS_METADATA_ATTRIBUTES,
+        .attributes=0x380c8};
+    OK(core->create(v,"/flags",IFS_FS_ENTRY_DIRECTORY));
+    OK(meta->set(v,"/flags",&m));
+    reopen();
+    OK(core->create(v,"/flags/d",IFS_FS_ENTRY_DIRECTORY));
+    OK(core->create(v,"/flags/d/f",IFS_FS_ENTRY_FILE));
+    OK(core->create(v,"/flags/pipe",IFS_FS_ENTRY_FIFO));
+    OK(meta->symlink(v,"/flags/sl","d/f"));
+    reopen();
+    check_flags("/flags",0x380c8);
+    check_flags("/flags/d",0x180c8);
+    check_flags("/flags/d/f",0x80c8);
+    check_flags("/flags/pipe",0xc0);
+    check_flags("/flags/sl",0xc0);
+    m.attributes=0x20;
+    OK(meta->set(v,"/flags/d",&m));
+    OK(core->create(v,"/flags/d/log",IFS_FS_ENTRY_FILE));
+    check_flags("/flags/d/log",0x20);
+    OK(core->write(v,"/flags/d/log",0,"a",1));
+    REQUIRE(core->write(v,"/flags/d/log",0,"x",1)==IFS_FS_ACCESS);
+    REQUIRE(core->remove(v,"/flags/d/log")==IFS_FS_ACCESS);
+    OK(core->write(v,"/flags/d/log",1,"b",1));
+    read_back("/flags/d/log",0,"ab",2);
+    m.attributes=0x10;
+    OK(meta->set(v,"/flags/d",&m));
+    REQUIRE(core->create(v,"/flags/d/no",IFS_FS_ENTRY_FILE)==IFS_FS_ACCESS);
+    m.attributes=0;
+    OK(meta->set(v,"/flags/d",&m));
+    puts("EXT2_FLAG_INHERITANCE_PASS");
+}
 static void permissions(void) {
     /* EXT2 version 1 on-disk ACL, owner, named user, group, mask and other. */
     const uint8_t acl[]={1,0,0,0,1,0,7,0,2,0,4,0,42,0,0,0,4,0,5,0,16,0,5,0,32,0,0,0};
@@ -264,6 +304,7 @@ static void variant(const char *path,unsigned rev,unsigned block,unsigned inode,
     OK(vol->resize(v,media.bytes,0));
     reopen();
     REQUIRE(info.total_bytes==media.bytes);
+    flags_test();
     OK(core->create(v,"/dir",IFS_FS_ENTRY_DIRECTORY));
     OK(core->create(v,"/other",IFS_FS_ENTRY_DIRECTORY));
     OK(core->create(v,"/other/sub",IFS_FS_ENTRY_DIRECTORY));

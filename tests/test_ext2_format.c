@@ -154,9 +154,8 @@ int main(int argc,char **argv)
     CHECK(map->execute(session,plan,&moved)==IFS_FS_ACCESS);
     map->release_plan(session,plan);plan=NULL;
     CHECK(core->unmount(session)==IFS_FS_OK);
-    /* Crash after durable publication of both redo headers, before
-     * checkpointing. The parent must observe a positive replay and every
-     * original payload must survive. Never exercise an error-unwind path. */
+    /* Stop after reserving the relocation destination. Native allocation
+     * recovery must keep every live owner and release only the spare copy. */
     pid_t child=fork();
     CHECK(child>=0);
     if(child==0){

@@ -76,8 +76,9 @@ inline int initialise(Volume &v,IfsFsVolumeInfoV2 *info) {
     const U32 state=u16(v.super+58);
     if (state!=1) {
         if (v.readonly()) return denied;
-        if (state!=2 || (v.roCompat&sparseSuper) || (v.compat&resizeInode) ||
-            (v.incompat&metaBg) || u32(v.super+232)) return corrupt;
+        // Linux clears VALID_FS during a writable mount. Interrupted writes
+        // may also leave ERROR_FS set. Only publish after a full ownership walk.
+        if ((state&~3u) || u32(v.super+232)) return corrupt;
         EXT_TRY(Audit(v,true,false).run());
         v.recovered=true;
     }

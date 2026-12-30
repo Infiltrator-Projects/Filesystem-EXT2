@@ -16,7 +16,6 @@ REPO, NAME, PDF, ABI = (CONFIG[k] for k in ("repository", "module", "pdf", "abi"
 PDF = Path(PDF)
 KIND = CONFIG["build_system"]
 REQUIRED_ABIS = [ABI, *CONFIG.get("required_abis", [])]
-ENGINE = CONFIG.get("backend_revision")
 SLUG = REPO.lower()
 PACKAGE = "infiltrator-" + SLUG
 if (not re.fullmatch(r"Filesystem-[A-Za-z0-9]+", REPO) or
@@ -25,58 +24,16 @@ if (not re.fullmatch(r"Filesystem-[A-Za-z0-9]+", REPO) or
     not re.fullmatch(r"infiltrator_filesystem_[a-z0-9_]+", ABI) or
     any(not isinstance(symbol, str) or not re.fullmatch(r"infiltrator_filesystem_[a-z0-9_]+", symbol)
         for symbol in REQUIRED_ABIS) or
-    KIND not in ("cmake", "make") or
-    (ENGINE and not re.fullmatch(r"[0-9a-f]{40}", ENGINE))):
+    KIND != "cmake"):
     raise RuntimeError("Invalid filesystem build identity")
 
 def run(args):
     subprocess.run([str(x) for x in args], check=True)
 
-def install_deps():
-    packages = ("build-essential", "binutils", "cmake", "git", "pkg-config",
-                "libssl-dev", "libsqlite3-dev", "dpkg-dev")
-    missing = [p for p in packages if subprocess.run(
-        ["dpkg-query", "-W", "-f=$" + "{Status}", p], capture_output=True,
-        text=True).stdout.strip() != "install ok installed"]
-    tools = ("cc", "c++", "make", "cmake", "git", "readelf", "nm",
-             "dpkg-deb", "dpkg-query", "pkg-config", "ctest")
-    if missing or any(shutil.which(cmd) is None for cmd in tools):
-        prefix = [] if os.geteuid() == 0 else ["sudo"]
-        apt = [*prefix, "apt-get", "-o", "DPkg::Lock::Timeout=-1"]
-        run([*apt, "update"])
-        run([*apt, "install", "-y", "--no-install-recommends", *packages])
-
-def prepare_release_source():
-    if not ENGINE:
-        return
-    source = ROOT / "backend-ext4"
-    if source.exists():
-        raise RuntimeError("Cannot overwrite EXT3 pinned engine directory")
-    run(["git", "clone", "-q", "https://github.com/Infiltrator-Projects/Filesystem-EXT4.git", source])
-    run(["git", "-C", source, "checkout", "-q", ENGINE])
-    revision = subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"],
-                                       text=True).strip()
-    if revision != ENGINE:
-        raise RuntimeError("EXT3 engine source revision mismatch")
-    (source / "SOURCE-REVISION").write_text(ENGINE + "\n")
-
-def embedded_source_files():
-    if not ENGINE:
-        return []
-    directory = ROOT / "backend-ext4"
-    if (directory / "SOURCE-REVISION").read_text().strip() != ENGINE:
-        raise RuntimeError("Missing pinned EXT3 engine snapshot")
-    return [p.relative_to(ROOT) for p in directory.rglob("*")
-            if p.is_file() and not p.is_symlink() and
-            not {".git", "build", "dist", "__pycache__"}.intersection(p.parts)]
-
-def source_root():
-    if not ENGINE:
-        return ROOT
-    source = ROOT / "backend-ext4"
-    if (source / "SOURCE-REVISION").read_text().strip() != ENGINE:
-        raise RuntimeError("EXT3 RUN must embed full verified engine sources")
-    return source
+def check_tools():
+    for tool in ("cc", "c++", "make", "cmake", "ctest", "nm", "readelf"):
+        if not shutil.which(tool):
+            raise RuntimeError("Build tool missing: " + tool)
 
 def dependencies(module):
     """Reject external imports in either build profile before packaging."""
@@ -112,50 +69,30 @@ def build(profile, module):
     with tempfile.TemporaryDirectory(prefix=SLUG + "-build-") as temporary:
         dest = Path(temporary) / "build"
         dest.mkdir()
-        root = source_root()
-        if KIND == "make":
-            mk = ["make", "-C", root, "OUT=" + str(dest)]
-            base = "-std=c11 -Wall -Wextra -Werror "
-            if profile == "portable":
-                run([*mk, "CFLAGS=" + base + " ".join(flags), "test"])
-            else:
-                pg = dest / "profiles"
-                pg.mkdir()
-                run([*mk, "PROFILE_TRAIN=1", "CFLAGS=" + base +
-                     "-O3 -march=native -mtune=native -flto -fprofile-generate=" + str(pg), "test"])
-                if not any(p.stat().st_size for p in pg.rglob("*.gcda")):
-                    raise RuntimeError("PGO training did not exercise filesystem code")
-                for file in (NAME, "ext2-test"):
-                    (dest / file).unlink(missing_ok=True)
-                run([*mk, "CFLAGS=" + base + "-O3 -march=native -mtune=native -flto " +
-                     "-fprofile-use=" + str(pg) + " -fprofile-correction -Wno-missing-profile",
-                     "test"])
+        root = ROOT
+        def configure(cflags, ldflags=""):
+            run(["cmake", "-S", root, "-B", dest, "-DBUILD_TESTING=ON",
+                 "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_C_FLAGS_RELEASE=" + cflags,
+                 "-DCMAKE_CXX_FLAGS_RELEASE=" + cflags,
+                 "-DCMAKE_SHARED_LINKER_FLAGS=" + ldflags])
+        if profile == "portable":
+            configure("-O2 -march=x86-64 -mtune=generic -DNDEBUG")
+            run(["cmake", "--build", dest, "--parallel", "2"])
+            run(["ctest", "--test-dir", dest, "--output-on-failure"])
         else:
-            extra = (["-DIFS_EXT_BUILD_LEGACY_MULTIFORMAT_TEST_MODULES=ON"]
-                     if ENGINE else [])
-            def configure(cflags, ldflags=""):
-                run(["cmake", "-S", root, "-B", dest, "-DBUILD_TESTING=ON",
-                     "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_C_FLAGS_RELEASE=" + cflags,
-                     "-DCMAKE_CXX_FLAGS_RELEASE=" + cflags,
-                     "-DCMAKE_SHARED_LINKER_FLAGS=" + ldflags, *extra])
-            if profile == "portable":
-                configure("-O2 -march=x86-64 -mtune=generic -DNDEBUG")
-                run(["cmake", "--build", dest, "--parallel", "2"])
-                run(["ctest", "--test-dir", dest, "--output-on-failure"])
-            else:
-                pg = dest / "profiles"
-                pg.mkdir()
-                base = "-O3 -march=native -mtune=native -flto -DNDEBUG"
-                gen = "-fprofile-generate=" + str(pg)
-                use = "-fprofile-use=" + str(pg) + " -fprofile-correction -Wno-missing-profile"
-                configure(base + " " + gen, gen)
-                run(["cmake", "--build", dest, "--parallel", "2"])
-                run(["ctest", "--test-dir", dest, "--output-on-failure"])
-                if not any(p.is_file() and p.stat().st_size for p in pg.rglob("*.gcda")):
-                    raise RuntimeError("No measured PGO data for native filesystem")
-                configure(base + " " + use, "-fprofile-use=" + str(pg))
-                run(["cmake", "--build", dest, "--clean-first", "--parallel", "2"])
-                run(["ctest", "--test-dir", dest, "--output-on-failure"])
+            pg = dest / "profiles"
+            pg.mkdir()
+            base = "-O3 -march=native -mtune=native -flto -DNDEBUG"
+            gen = "-fprofile-generate=" + str(pg)
+            use = "-fprofile-use=" + str(pg) + " -fprofile-correction -Wno-missing-profile"
+            configure(base + " " + gen, gen)
+            run(["cmake", "--build", dest, "--parallel", "2"])
+            run(["ctest", "--test-dir", dest, "--output-on-failure"])
+            if not any(p.is_file() and p.stat().st_size for p in pg.rglob("*.gcda")):
+                raise RuntimeError("No measured PGO data for native filesystem")
+            configure(base + " " + use, "-fprofile-use=" + str(pg))
+            run(["cmake", "--build", dest, "--clean-first", "--parallel", "2"])
+            run(["ctest", "--test-dir", dest, "--output-on-failure"])
         inspect(dest / NAME)
         shutil.copyfile(dest / NAME, module)
         inspect(module)
@@ -167,7 +104,7 @@ def main():
     parser.add_argument("--output", type=Path, default=ROOT / "build" / NAME)
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
-    install_deps()
+    check_tools()
     flags = build(args.profile, args.output.resolve())
     if args.check:
         test(args.output.resolve())

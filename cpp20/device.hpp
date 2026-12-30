@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <infiltratr/filesystem_module_v2.h>
-#include <new>
-#include <string.h>
+#include "bytes.hpp"
 
 namespace ext2 {
 using Byte = uint8_t;
@@ -77,7 +76,7 @@ constexpr U32 extAttr=8, resizeInode=16, dirIndex=32;
 constexpr U32 fileType=2, metaBg=16, sparseSuper=1, largeFile=2;
 constexpr U32 immutable=16, appendOnly=32, indexed=0x1000;
 constexpr U32 protectedFlags=immutable|appendOnly;
-constexpr U32 unknownLayout=0x4|0x200|0x400|0x800|0x80000|0x10000000;
+constexpr U32 unknownLayout=0x200|0x800|0x80000|0x10000000;
 constexpr U32 maxLinks=32000;
 struct Geometry {
     U32 bs{}, blocks{}, first{}, bpg{}, ipg{}, inodes{}, inodeBytes{}, firstInode{};

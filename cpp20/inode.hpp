@@ -7,6 +7,15 @@ constexpr U32 link=IFS_FS_ENTRY_LINK, character=IFS_FS_ENTRY_CHAR_DEVICE;
 constexpr U32 device=IFS_FS_ENTRY_BLOCK_DEVICE, fifo=IFS_FS_ENTRY_FIFO, socket=IFS_FS_ENTRY_SOCKET;
 constexpr U32 modes[]{0,0100000,0040000,0120000,0020000,0060000,0010000,0140000};
 constexpr Byte types[]{0,1,2,7,3,4,5,6};
+// Linux 2.6.32 ext2_mask_flags, EXT2_FL_INHERITED and FS_FL_USER_MODIFIABLE.
+// A compression preference on an ordinary inode does not imply compressed data.
+constexpr U32 noDump=0x40, noAtime=0x80, dirSync=0x10000, topDir=0x20000;
+constexpr U32 inheritedFlags=0x1c6ff, userFlags=0x380ff;
+constexpr U32 maskFlags(U32 type,U32 flags) {
+    if (type==directory) return flags;
+    if (type==file) return flags & ~(dirSync|topDir);
+    return flags & (noDump|noAtime);
+}
 struct Inode {
     U32 number{}, type{};
     Page *table{};

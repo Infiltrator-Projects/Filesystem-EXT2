@@ -33,6 +33,7 @@ inline int addName(Mutation &tx,const char *path,U32 type,
         if (type==directory) mode|=02000;
     }
     put16(p,modes[type]|mode);
+    put32(p+32,maskFlags(type,parent.flags() & inheritedFlags));
     put32(p+8,v.now());
     put16(p+26,type==directory ? 2 : 1);
     put32(p+100,generation);

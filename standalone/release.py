@@ -43,7 +43,7 @@ def build_deb(profile, dest):
         root = Path(tmp) / "root"
         module = root / "System/Filesystems" / MODULE
         module.parent.mkdir(parents=True)
-        fsbuild.install_deps()
+        fsbuild.check_tools()
         flags = fsbuild.build(profile, module)
         fsbuild.test(module)
         if hasattr(fsbuild, "cleanup_test_artifacts"):
@@ -94,7 +94,7 @@ def build_deb(profile, dest):
 def create_run(path):
     # The release asset contains a shell bootstrap, not a source archive.
     # Fetch the exact Git commit, independently verify its object ID, and
-    # let the checked-out builder acquire its separately pinned dependencies.
+    # let the checked-out builder acquire its local build tools.
     revision = source_revision()
     header = """#!/bin/sh
 set -eu
@@ -120,7 +120,6 @@ def release():
     DIST.mkdir(exist_ok=True)
     if list(DIST.iterdir()):
         raise RuntimeError("Refusing to mix release artifacts; clean dist first")
-    fsbuild.prepare_release_source()
     deb = build_deb("portable", DIST / f"{PACKAGE}_{VERSION}_amd64.deb")
     runfile = DIST / f"{SLUG}-{VERSION}-native-installer.run"
     create_run(runfile)
@@ -139,8 +138,7 @@ def install(rest):
     opt = parser.parse_args(rest)
     if opt.build_only and not opt.output:
         parser.error("--build-only requires --output DIRECTORY")
-    fsbuild.install_deps()
-    fsbuild.prepare_release_source()
+    fsbuild.check_tools()
     version = VERSION + ("+native1" if opt.profile == "aggressive" else "")
     with tempfile.TemporaryDirectory(prefix=SLUG + "-install-") as tmp:
         output = ((opt.output if opt.build_only else Path(tmp)) / f"{PACKAGE}_{version}_amd64.deb").resolve()

@@ -1,7 +1,7 @@
 name: EXT2 C++20 branch qualification
 on:
   push:
-    branches: [rewrite/ext2-cxx20]
+    branches: [rewrite/ext2-cxx20, rewrite/ext2-native-completion]
 permissions:
   contents: read
 jobs:
@@ -12,9 +12,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Build dependencies and independent tools
+      - name: Build and audit an isolated copy without network access
         run: |
-          packages=(cmake build-essential libssl-dev libsqlite3-dev e2fsprogs)
+          sha256sum -c docs/PROVIDER.sha256
+          sha256sum -c docs/RELEASE.sha256
+          sudo unshare -n -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups bash tests/offline.sh
+      - name: Build and independent test tools
+        run: |
+          packages=(cmake build-essential e2fsprogs)
           if ! dpkg-query -W -f='${Status}\n' "${packages[@]}" | grep -cx 'install ok installed' | grep -qx "${#packages[@]}"; then
             sudo apt-get -o Acquire::Retries=2 -o Acquire::https::Timeout=20 update -qq
             sudo apt-get install -y --no-install-recommends "${packages[@]}"
@@ -49,10 +54,12 @@ jobs:
           persist-credentials: false
       - name: Run the same behavioural comparison against pinned main and this commit
         run: |
-          common="$PWD/build/cmake/_deps/infiltratr_common-src"
-          cmake -S .baseline -B .baseline/out -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
-              -DFETCHCONTENT_SOURCE_DIR_INFILTRATR_COMMON="$common"
-          cmake --build .baseline/out --target ext-ext2-driver --parallel 2
+          mkdir -p .baseline/out
+          (cd .baseline && cc -std=gnu11 -O3 -DNDEBUG -D_GNU_SOURCE -fPIC -ffreestanding -fno-builtin \
+            -fno-stack-protector -fno-tree-loop-distribute-patterns -fvisibility=hidden -nostdlib -shared \
+            -I../.exchange-common/include -Iinclude -Wl,-Bsymbolic,-z,defs -Wl,--version-script=module/v2-only.map \
+            module/ext2_common.c module/standalone.c native/filesystems/ext2/core/{ext2_core,ext2_engine}.c \
+            native/filesystems/ext2/module/ext2_module.c -o out/EXT2.so)
           export LD_LIBRARY_PATH="$PWD/.baseline/out"
           ldd build/cmake/ext2-compare | grep -F "$LD_LIBRARY_PATH/EXT2.so"
           build/cmake/ext2-compare --observe
@@ -67,10 +74,9 @@ jobs:
           cmp build/EXT2.so "$stage/System/Filesystems/EXT2.so"
           cmp docs/EXT2.pdf "$stage/System/Resources/Documentation/Filesystem-EXT2.pdf"
           cmake -S . -B build/native -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release \
-              -DFETCHCONTENT_SOURCE_DIR_INFILTRATR_COMMON="$PWD/build/cmake/_deps/infiltratr_common-src" \
               "-DCMAKE_C_FLAGS_RELEASE=-O3 -march=native -mtune=native -flto -DNDEBUG" \
               "-DCMAKE_CXX_FLAGS_RELEASE=-O3 -march=native -mtune=native -flto -DNDEBUG"
           cmake --build build/native --target ext-ext2-driver --parallel 2
           LD_LIBRARY_PATH="$PWD/build/native" build/cmake/ext2-compare
       - name: Hosted address, leak and undefined behaviour checks
-        run: bash tests/sanitizers.sh build/cmake/_deps/infiltratr_common-src/include
+        run: bash tests/sanitizers.sh include

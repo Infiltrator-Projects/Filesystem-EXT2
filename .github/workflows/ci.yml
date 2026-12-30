@@ -14,7 +14,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install native V2 build prerequisites
         run: |
-          for p in build-essential binutils cmake git libssl-dev libsqlite3-dev; do
+          for p in build-essential binutils cmake git; do
             status=$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null || true)
             [[ "$status" == 'install ok installed' ]] || { echo "::error::Missing native prerequisite $p"; exit 1; }
           done

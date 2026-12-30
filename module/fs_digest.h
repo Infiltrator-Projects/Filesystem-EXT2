@@ -3,9 +3,23 @@
  */
 #ifndef IFS_NATIVE_SHA256_H
 #define IFS_NATIVE_SHA256_H
-#include <infiltratr/endian.h>
 #include <stdint.h>
+#if __STDC_HOSTED__
 #include <string.h>
+#endif
+static inline uint32_t digest_read32(const uint8_t *p)
+{
+    return ((uint32_t)p[0]<<24) | ((uint32_t)p[1]<<16) | ((uint32_t)p[2]<<8) | p[3];
+}
+static inline void digest_write32(uint8_t *p, uint32_t v)
+{
+    for (unsigned i=0; i<4; ++i) p[i]=(uint8_t)(v >> (24-8*i));
+}
+static inline void digest_write64(uint8_t *p, uint64_t v)
+{
+    digest_write32(p, (uint32_t)(v>>32));
+    digest_write32(p+4, (uint32_t)v);
+}
 static uint32_t sha_ror(uint32_t x, unsigned n)
 {
     return (x >> n) | (x << (32 - n));
@@ -25,7 +39,7 @@ static void sha256_block(uint32_t state[8], const uint8_t data[64])
     uint32_t w[64], a=state[0], b=state[1], c=state[2], d=state[3],
              e=state[4], f=state[5], g=state[6], h=state[7];
     for (unsigned i=0; i<16; ++i)
-        w[i] = infiltratr_load_be32(data + 4*i);
+        w[i] = digest_read32(data + 4*i);
     for (unsigned i=16; i<64; ++i) {
         uint32_t x=w[i-15], y=w[i-2];
         w[i] = w[i-16] + (sha_ror(x,7)^sha_ror(x,18)^(x>>3)) + w[i-7] +
@@ -85,10 +99,10 @@ static void fs_digest_finish(FsDigest *md, uint8_t out[32])
         tail = 0;
     }
     memset(md->partial + tail, 0, 56 - tail);
-    infiltratr_store_be64(md->partial + 56, md->bytes * 8);
+    digest_write64(md->partial + 56, md->bytes * 8);
     sha256_block(md->state, md->partial);
     for (unsigned i = 0; i < 8; ++i)
-        infiltratr_store_be32(out + 4*i, md->state[i]);
+        digest_write32(out + 4*i, md->state[i]);
 }
 
 static inline int fs_digest(const void *data, size_t size, uint8_t out[32])
