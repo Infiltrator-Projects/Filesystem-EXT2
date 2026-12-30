@@ -10,6 +10,15 @@ inline int exchange(int argc,char **argv){
     auto publish=[](Image &a,const string &path){
         NEED(!std::filesystem::exists(path));a.counts();a.save(path);
     };
+    if(op=="reformat"){
+        NEED(argc==7 && !std::filesystem::exists(in));
+        Disk d(formerFat32(),std::stoul(argv[6]));
+        d.host.maximum_transfer_bytes=65536;
+        d.im.save(in);
+        OK(mod->vol->format(&d.host,2,"TEST_EXT2",0));
+        d.readonly();d.open();d.scrub();d.close();
+        publish(d.im,argv[5]);return 0;
+    }
     if(op=="early"){
         NEED(argc==6);Disk d{Image(in)};auto &a=d.im;a.counts();
         NEED(a.at(SB+52)==0 && a.at(SB+76)==0 && a.find("hello")==11);

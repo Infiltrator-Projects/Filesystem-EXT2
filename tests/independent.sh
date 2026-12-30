@@ -41,7 +41,27 @@ if [[ ${3:-} == wide-defaults ]]; then
     test "$failures" = 0
     exit 0
 fi
+# No type filter. A forced ext2 probe masks a stale FAT32 boot record.
+for sector in 512 4096; do
+    image reformat previous fresh "$sector"
+    test "$(blkid -p -s TYPE -o value previous)" = vfat
+    blkid -p -o export fresh > identified
+    grep -qx 'TYPE=ext2' identified
+    grep -qx 'LABEL=TEST_EXT2' identified
+    if grep -q '^PTTYPE=' identified; then cat identified; exit 1; fi
+    verify fresh
+    echo "PASS FAT32 to EXT2, automatic detection, label and e2fsck, sector $sector"
+    rm previous fresh
+done
 printf native > input
+# Recent mke2fs uses -E revision=0 and rejects even -O none with it.
+# The older interface requires -r. Verify the actual revision on every image.
+truncate -s 36M revision-probe
+rev0=(-r 0 -O none)
+if mke2fs -n -q -F -t ext2 -I 128 -E revision=0 revision-probe >/dev/null 2>&1; then
+    rev0=(-E revision=0)
+fi
+rm revision-probe
 for log in 0 1 2; do
     b=$((1024<<log))
     for rev in 0 1; do
@@ -54,7 +74,12 @@ for log in 0 1 2; do
                 '1 256 sparse_super,resize_inode,dir_index' '1 256 meta_bg,^resize_inode'; do
         read -r rev size options <<< "$spec"
         echo "READ $b $spec"
-        blank -b "$b" -r "$rev" -I "$size" -O "$options"
+        if [[ $rev == 0 ]]; then
+            blank -b "$b" -I "$size" "${rev0[@]}"
+        else
+            blank -b "$b" -I "$size" -O "$options"
+        fi
+        test "$(od -An -tu4 -j1100 -N4 foreign | tr -d ' ')" = "$rev"
         change 'write input /seed'
         if [[ $size = 256 ]]; then
             change 'ea_set /seed user.inline before'

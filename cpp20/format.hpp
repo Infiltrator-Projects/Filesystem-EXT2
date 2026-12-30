@@ -69,6 +69,34 @@ inline void makeMap(Byte *p,U32 bs,U32 used,U32 limit) {
     for (U32 i=limit/8*8;i<limit;++i) assignBit(p,i,false);
     for (U32 i=0;i<used;++i) assignBit(p,i);
 }
+
+// Only the explicit formatter may retire an old FAT32 identity. Boot code,
+// 55 AA or the type string alone cannot establish that this is a FAT32 BPB.
+// The old logical sector size can differ from the current host geometry.
+inline bool retireFat32(Byte *p,U64 volumeBytes) {
+    if (u16(p+510)!=0xaa55 || (p[0]!=0xe9 && !(p[0]==0xeb && p[2]==0x90)) ||
+        memcmp(p+82,"FAT32   ",8) || u16(p+17) || u16(p+19) ||
+        u16(p+22) || u16(p+42)) return false;
+    const U32 sector=u16(p+11),cluster=p[13],reserved=u16(p+14),copies=p[16];
+    const U32 sectors=u32(p+32),fat=u32(p+36),root=u32(p+44);
+    if (!power2(sector) || sector<512 || sector>4096 ||
+        !power2(cluster) || cluster>128 || !reserved || !copies || copies>2 ||
+        !fat || U64(sectors)*sector>volumeBytes) return false;
+    const U64 first=reserved+U64(copies)*fat;
+    if (first>=sectors) return false;
+    const U64 clusters=(sectors-first)/cluster;
+    if (clusters<65525 || clusters+1>=0x0ffffff0 ||
+        U64(fat)*sector/4<clusters+2 || root<2 || root>clusters+1) return false;
+
+    // Zero sectors per cluster invalidates both tag-based and geometry probes.
+    // A blank boot payload with a leftover trailer also looks like a DOS
+    // partition table. Keep the trailer whenever any boot payload is present.
+    p[13]=0;
+    for (U32 i=90;i<510;++i) if (p[i]) return true;
+    put16(p+510,0);
+    return true;
+}
+
 inline int format(Volume &v,U32 variant,const char *label,U32 flags) {
     if (v.readonly()) return denied;
     if ((variant && variant!=2) || flags) return unsupported;
@@ -121,8 +149,12 @@ inline int format(Volume &v,U32 variant,const char *label,U32 flags) {
     put32(s+32,v.bpg); put32(s+36,v.bpg); put32(s+40,v.ipg);
     put32(s+48,now); put16(s+54,0xffff); put16(s+56,0xef53);
     put16(s+58,1); put16(s+60,1); put32(s+64,now); put32(s+76,v.revision);
-    // Invalidate the primary before touching allocation metadata. Preserve
-    // boot bytes 0..1023 and publish the new primary after all backups.
+    // Finish preflight before the first destructive write. Never publish the
+    // primary while a competing old filesystem can still claim this volume.
+    Byte boot[512];
+    EXT_TRY(v.read(0,boot,sizeof(boot)));
+    const bool retire=retireFat32(boot,v.host.volume_bytes);
+    if (v.cancelled()) return busy;
     EXT_TRY(v.write(1024,buf,1024));
     EXT_TRY(v.flush());
     for (U32 g=0;g<v.groups;++g) {
@@ -167,7 +199,12 @@ inline int format(Volume &v,U32 variant,const char *label,U32 flags) {
         EXT_TRY(v.write(v.offset(v.start(g)),s,1024));
     }
     put16(s+90,0);
+    if (retire) EXT_TRY(v.write(0,boot,sizeof(boot)));
     EXT_TRY(v.flush());
+    if (retire) {
+        EXT_TRY(v.read(0,buf,sizeof(boot)));
+        if (memcmp(boot,buf,sizeof(boot))) return io;
+    }
     int rc=v.write(1024,s,1024);
     if (!rc) rc=v.flush();
     if (rc) {

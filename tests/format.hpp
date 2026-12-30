@@ -24,6 +24,87 @@ inline IfsExt2LayoutOptions profile(U revision,U size,U inode,U sparse) {
     l.format={revision,size,inode,1024,sparse,revision,revision,revision};
     return l;
 }
+// A prior 64 MB FAT32 partition with two 1,024-sector FATs. The independent
+// exchange checks that an unfiltered probe recognises this fixture as vfat.
+inline Image formerFat32(){
+    Image a(64*MiB);
+    a.text(0,"\xeb\xfe\x90MSDOS5.0");
+    a.h(11,512);a.b[13]=1;a.h(14,32);a.b[16]=2;a.b[21]=0xf8;
+    a.h(24,63);a.h(26,255);a.put(32,a.b.size()/512);a.put(36,1024);
+    a.put(44,2);a.h(48,1);a.h(50,6);a.b[64]=0x80;a.b[66]=0x29;
+    a.put(67,0x51c21f77);a.text(71,"NO NAME    FAT32   ");a.h(510,0xaa55);
+    a.text(512,"RRaA");a.text(996,"rrAa");a.put(1000,0xffffffff);
+    a.put(1004,3);a.h(1022,0xaa55);
+    std::copy_n(a.b.begin(),1024,a.b.begin()+6*512);
+    for(U start:{32,1056}){
+        a.put(start*512,0x0ffffff8);a.put(start*512+4,0xffffffff);
+        a.put(start*512+8,0x0fffffff);
+    }
+    return a;
+}
+inline void reformatBoot(){
+    for(U sec:{512,4096}){
+        Disk d(formerFat32(),sec);
+        d.host.maximum_transfer_bytes=65536;
+        auto &a=d.im;
+        Bytes original(a.b.begin(),a.b.begin()+1024);
+        auto same=[&](const Bytes &bytes){return std::equal(bytes.begin(),bytes.end(),a.b.begin());};
+        auto reset=[&](){std::copy(original.begin(),original.end(),a.b.begin());};
+        auto format=[&](){return mod->vol->format(&d.host,2,"TEST_EXT2",0);};
+        d.readonly();NEED(format()==IFS_FS_ACCESS);
+        d.writable();NEED(mod->vol->format(&d.host,2,nullptr,1)==IFS_FS_UNSUPPORTED);
+        NEED(mod->vol->format(&d.host,2,"too-long-for-ext2",0)==IFS_FS_INVALID);
+        d.inject=Disk::Read;d.failAt=d.hits[Disk::Read]+1;
+        NEED(format()==IFS_FS_IO_ERROR);d.inject=Disk::None;
+        d.stopped=true;NEED(format()==IFS_FS_BUSY);d.stopped=false;
+        NEED(!d.hits[Disk::Write] && same(original) && !d.live);
+        const auto start=d.hits;
+        OK(format());
+        const auto complete=d.hits;
+        Bytes expected=original;
+        expected[13]=expected[510]=expected[511]=0;
+        NEED(same(expected));a.counts();
+        d.readonly();U variant=0;OK(mod->fs->probe(&d.host,&variant));NEED(variant==2);
+        d.open();L errors=1;OK(mod->vol->check(d.v,0,&errors));NEED(!errors);
+        d.scrub();d.close();NEED(same(expected));d.writable();
+        // Preserve executable boot code and its 55 AA trailer. A tag or a
+        // boot signature without valid FAT32 geometry must never cause edits.
+        reset();a.b[1]=0x58;a.text(90,"\xcd\x18");a.text(446,"boot payload");
+        expected.assign(a.b.begin(),a.b.begin()+1024);expected[13]=0;
+        OK(format());NEED(same(expected));
+        for(U off:{0,11,13,14,16,17,19,22,32,36,42,44,82,510}){
+            reset();
+            if(off==14) a.h(off,0);
+            else if(off==32) a.put(off,0xffffffff);
+            else if(off==36) a.put(off,1);
+            else if(off==44) a.put(off,1);
+            else a.b[off]^=1;
+            expected.assign(a.b.begin(),a.b.begin()+1024);
+            OK(format());NEED(same(expected));
+        }
+        // The last write and flush publish the primary. Fail the preceding
+        // boot record write (partial transfer) and its durability barrier.
+        for(auto kind:{Disk::Write,Disk::Barrier}){
+            reset();d.inject=kind;
+            NEED(complete[kind]-start[kind]>=2);
+            d.failAt=d.hits[kind]+(complete[kind]-start[kind])-1;
+            NEED(format()==IFS_FS_IO_ERROR);d.inject=Disk::None;
+            NEED(!a.half(SB+56) && !d.badIO && !d.live);
+            NEED(!a.b[13] && std::equal(original.begin()+512,original.end(),a.b.begin()+512));
+        }
+        // Simulate a host that loses the boot-record edit but returns success.
+        reset();
+        d.host.write_at=[](void *c,L p,const void *buf,U n){
+            auto &disk=*static_cast<Disk*>(c);
+            if(!disk.valid(p,n))return -1;
+            if(p || static_cast<const unsigned char*>(buf)[13])
+                std::memcpy(disk.im.b.data()+p,buf,n);
+            return 0;
+        };
+        NEED(format()==IFS_FS_IO_ERROR && same(original));
+        NEED(!a.half(SB+56) && !d.badIO && !d.live);
+    }
+}
 inline void geometry() {
     {
         Disk d(Image(24*MiB));auto opt=profile(1,8192,128,1);

@@ -12,6 +12,7 @@ static const Case suite[]={
     {"F04","layout","super.c","Feature and geometry admission without writes",admission},
     {"F05","layout","inode.c","Twelve direct pointers and all indirect depths, EOF and zero fill",sparse},
     {"F06","layout","inode.c","Explicit rev 0 promotion, LARGE_FILE and backup consistency",promote},
+    {"F07","layout","issue #7","FAT32 reformat, preserved boot code and failed publication",reformatBoot},
     {"N01","objects","dir.c","Names, case, dot links, record variants and parent link counts",names},
     {"N02","objects","namei.c","Fast and long symlinks, extended attributes, loops and open",links},
     {"N03","objects","inode.c","Character and block numbers, FIFO and socket",special},

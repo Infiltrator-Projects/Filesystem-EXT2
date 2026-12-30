@@ -935,7 +935,7 @@ This complete recipe makes an 8 MiB original-format image containing a root dire
 
 | Absolute bytes | Contents |
 | --- | --- |
-| 0 to 1023 | Boot area, untouched on existing media |
+| 0 to 1023 | Boot area. See chapter 34 before reformatting. |
 | 1024 to 2047 | Primary superblock |
 | 2048 to 3071 | One 32-byte descriptor and padding |
 | 3072 to 4095 | Block bitmap |
@@ -985,7 +985,7 @@ The independent constructor [image.hpp](../tests/image.hpp) emits both variants.
 
 ## 33 Designing a formatter
 
-A formatter has to solve for geometry before placing metadata. Inputs include the usable byte length, block size, revision, inode density, reserve policy, label, optional bad blocks, sparse policy and descriptor layout. A formatting request is destructive only to the selected volume. Keep every step partition-relative and preserve the first 1024 bytes unless the caller explicitly provisions boot code there.
+A formatter has to solve for geometry before placing metadata. Inputs include the usable byte length, block size, revision, inode density, reserve policy, label, optional bad blocks, sparse policy and descriptor layout. Keep every operation relative to the selected volume. Validate the complete request before writing. Preserve the first 1024 bytes except for confirmed conflicting filesystem metadata described in chapter 34.
 
 ### Planning algorithm
 
@@ -1011,7 +1011,7 @@ For original media select W = 128, dense classic descriptors and no feature bits
 
 Build a map of fixed metadata first. Find two available blocks and a contiguous table span in each group. Respect defective blocks. Initialise complete maps including their padding, zero inode table storage and initialise special inodes. Allocate the root and write the two dot entries. A lost+found directory is conventional and can be pre-expanded with valid unused directory records. If created, charge its inode, data blocks, parent link and used-directory count.
 
-Recount the finished maps and records, then encode descriptors. Preserve boot bytes while writing the primary, especially when B is larger than 1024. Publish only a consistent volume, with each backup's own group number. Flush and reopen through an independent decoder. Check directory reachability and ownership as well as counters. A successful magic read proves only that two bytes are correct.
+Recount maps and records, then encode descriptors. Keep the primary invalid until the backups and any boot record change are durable. Read back a changed record before publishing the primary. Preserve adjacent bytes on large sectors. Flush and reopen through an independent decoder. Check directory reachability and ownership as well as counters. A successful magic read proves only that two bytes are correct.
 
 ### Wide blocks
 
@@ -1024,6 +1024,14 @@ The bad-block inode is an allocation exception. Its leaf pointers list defective
 At 1 KiB, a list of 285 bad blocks uses 12 direct positions, 256 single-indirect entries and 17 entries through a double-indirect branch. It needs three good pointer blocks. Verify the full list after a write elsewhere and after resizing. If a listed defect intersects fixed metadata, do not resolve it by marking the metadata free.
 
 The boot area and the boot loader inode are different storage. The prefix precedes the primary superblock. Inode 5 can point to actual data with a mode, length, sector charge and no ordinary name. Preserve it during scanning, defragmentation and reconstruction. A boot consumer may depend on its physical placement.
+
+### Reusing a FAT32 partition
+
+An explicit format reads the first 512 bytes. Require a jump (E9 or EB xx 90), 55 AA at 510 and FAT32 followed by three spaces at 82. Read little-endian fields. The 16-bit words at 17, 19, 22 and 42 are zero. The 16-bit sector size at 11 is a power of two from 512 to 4096, independent of the new host. Byte 13 is a power of two from 1 to 128. Require a positive 16-bit count at 14 for reserved sectors and one or two FATs at byte 16. FAT length at 36, total sectors at 32 and root at 44 are unsigned 32-bit values.
+
+Subtract reserved sectors and all FAT sectors from total sectors at 32. Reject this identification if the total exceeds the volume or the data span is empty. Divide the span by byte 13, rounding down. For C clusters require C >= 65525, C+1 below 0x0ffffff0, space for C+2 four-byte entries per FAT and root cluster at 44 in 2 through C+1.
+
+On a match, zero byte 13. Clear bytes 510 and 511 only if bytes 90 through 509 are all zero. With boot code present, retain 55 AA even if blkid also reports PTTYPE=dos. Preserve all other bytes. Read, modify and write whole sectors. Stop on a write, flush or comparison error. Probing and mounting never apply this edit.
 
 ### Resize inode 7
 
@@ -1219,7 +1227,7 @@ make check
 make test
 ```
 
-The check and test targets both run all 33 registered cases. A mismatch or missing operation makes either command fail. Run one target for routine verification. The early test uses GCC's i386 object mode and objcopy, with no 32-bit runtime needed. The source archive can be verified separately with `sha256sum -c reference/SOURCES.sha256`.
+The check and test targets both run all 34 registered cases. A mismatch or missing operation makes either command fail. Run one target for routine verification. The early test uses GCC's i386 object mode and objcopy, with no 32-bit runtime needed. The source archive can be verified separately with `sha256sum -c reference/SOURCES.sha256`.
 
 ### Independent media
 
@@ -1251,6 +1259,7 @@ Each suite case has a stable identifier and a primary source. The initial letter
 | F01, F02 | Manual images, revision and size matrix, descriptor counts |
 | F03, F04 | Backups, descriptor growth, feature and geometry admission |
 | F05, F06 | Direct through triple-indirect, holes, size bounds and promotion |
+| F07 | Reformat FAT32, retain boot code and withhold publication on mismatch |
 | N01, N05 | Names, parents, link counts and 512-entry directory stream |
 | N02, N03 | Short and long links, devices, FIFO and socket |
 | N04 | Open lifetime through unlink and same-name recreation |

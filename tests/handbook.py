@@ -18,7 +18,7 @@ pdf = (root / 'docs/EXT2.pdf').read_bytes()
 assert pdf.startswith(b'%PDF-') and pdf == (root / 'preview/Filesystem-EXT2.pdf').read_bytes()
 runner, module = [Path(p).resolve() for p in sys.argv[1:]]
 cases = [row.split()[0] for row in sp.check_output([runner, '--list'], text=True).splitlines()]
-assert len(cases) == len(set(cases)) == 33
+assert len(cases) == len(set(cases)) == 34
 assert f'all {len(cases)} registered cases' in chapters[41]
 assert f'All {len(cases)} registered cases' in (root/'tests/README.md').read_text()
 for row in re.findall(r'(?m)^\| ([A-Z][0-9]{2}[^|]*) \|', chapters[42]):

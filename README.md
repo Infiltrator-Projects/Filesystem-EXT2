@@ -1,8 +1,8 @@
 # Filesystem-EXT2
 
-**COMPLETE · Linux EXT2 revisions 0 and 1 · [v1.0.35](https://github.com/Infiltrator-Projects/Filesystem-EXT2/releases/tag/v1.0.35) · 30 December 2026**
+**COMPLETE · Linux EXT2 revisions 0 and 1 · [v1.0.36](https://github.com/Infiltrator-Projects/Filesystem-EXT2/releases/tag/v1.0.36) · 31 December 2026**
 
-Both builds passed [all 33 tests](https://github.com/Infiltrator-Projects/Filesystem-EXT2/actions/runs/52725253906). Linux 2.6.32 accepted all ten exchanged disks. The [beta APT check](https://github.com/Infiltrator-Projects/Infiltrator-Repository/actions/runs/52725610170) verified the live package against the release. See [qualification and limits](#6-qualification-and-limitations) for the tested platforms and block sizes.
+Version 1.0.36 fixes [automatic detection after reformatting FAT32](https://github.com/Infiltrator-Projects/Filesystem-EXT2/issues/7). The [34-case suite](tests/README.md) includes boot data preservation and failed writes. See [qualification and limits](#6-qualification-and-limitations) for the tested platforms and block sizes.
 
 ## Mandatory original operating-system compatibility
 
@@ -19,7 +19,7 @@ Every change must preserve the original filesystem behaviour and meet the follow
 
 ## 1. Purpose and format scope
 
-Filesystem-EXT2 implements the second extended filesystem for InfiltratorOS. Release 1.0.35 includes the Linux mount, allocation, metadata and wide-block fixes. The reference and tests distinguish the early Linux 0.99.7 layout, original revision 0, dynamic revision 1 and native Linux 2.6.32 behaviour.
+Filesystem-EXT2 implements the second extended filesystem for InfiltratorOS. The reference and tests distinguish the early Linux 0.99.7 layout, original revision 0, dynamic revision 1 and native Linux 2.6.32 behaviour.
 
 - **[Linux EXT2 implementation handbook](docs/EXT2-TECHNICAL-REFERENCE.md)** covers 45 chapters, from the block maps and inode fields to allocation, recovery, resizing and verification. [Open the illustrated PDF](docs/EXT2.pdf).
 - **[Build an 8 MiB volume from first principles](docs/EXT2-TECHNICAL-REFERENCE.md#31-a-volume-in-22-blocks)** and check it against the [independent image constructor](tests/image.hpp).
@@ -35,6 +35,8 @@ Superblock and group descriptors locate inode and block allocation bitmaps and i
 The production target builds one freestanding C++20 implementation of `EXT2.so`. It exports the existing `infiltrator_filesystem_api_v2` C entry point. The Common V2 host supplies bounded sector I/O, memory, durability and optional services. The historical C implementation and platform adapters remain available as migration records. The installed driver does not link them.
 
 The provider implements core operations, file and directory handles, POSIX metadata, hard and symbolic links, special inodes, extended attributes, ACLs, format profiles, volume maintenance, physical allocation queries and relocation. Format variant 2 keeps the existing 4 KiB Linux revision 1 default. Variant 0 selects 1 KiB revision 0. The [layout and mount options](include/ext2_format.h) select other native geometries, features and Linux policies. Common V2 defines how the host calls the provider. All EXT2 format decisions are local. The driver exposes no snapshots, alternate data streams, extents-based storage or journal.
+
+During an explicit format the provider checks the previous boot record before writing. When it recognises a coherent FAT32 header, it clears the obsolete sectors-per-cluster field. It also clears the boot trailer if the boot payload is empty. Other boot records retain all 1,024 bytes. Probing and mounting never perform this conversion. The [reformat test](tests/README.md#reformatting-a-former-fat32-volume) covers 512-byte and 4,096-byte sectors.
 
 ### Native Linux controls
 
@@ -69,7 +71,7 @@ Run `make reference` to verify all three manifests. Run `make test` for the comp
 
 The [baseline run](https://github.com/Infiltrator-Projects/Filesystem-EXT2/actions/runs/52709856806) exposed five gaps. The [first corrective run](https://github.com/Infiltrator-Projects/Filesystem-EXT2/actions/runs/52721178954) passed all eight jobs. Both EXT2 revisions now track writable mounts. Attribute enumeration, generation and reservation controls have live bindings. The formatter limits groups to 65,528 blocks for wide images. Both `make test` and `make check` run all registered cases.
 
-The Linux 2.6.32-5-amd64 guest exchanges ten volumes in two boots. Its 4 KiB page size limits native mounts to 1, 2 and 4 KiB. The 8–64 KiB cases use e2fsprogs. The 1993 check uses the archived i386 layout. The host supplies VFS services such as credentials, process access checks, virtual memory and quota enforcement. The test record distinguishes those duties from the on-disk EXT2 implementation. The [1.0.35 driver qualification](https://github.com/Infiltrator-Projects/Filesystem-EXT2/actions/runs/52722904414) passed all 33 cases on both packaged builds, all 12 wide-block layouts and both Secure Boot sector sizes. The [release workflow](https://github.com/Infiltrator-Projects/Filesystem-EXT2/actions/workflows/native-release.yml) checks the versioned packages and verifies the published downloads.
+The Linux 2.6.32-5-amd64 guest exchanges ten volumes in two boots. Its 4 KiB page size limits native mounts to 1, 2 and 4 KiB. The 8–64 KiB cases use e2fsprogs. The 1993 check uses the archived i386 layout. The host supplies VFS services such as credentials, process access checks, virtual memory and quota enforcement. The test record distinguishes those duties from the on-disk EXT2 implementation. The [1.0.35 driver qualification](https://github.com/Infiltrator-Projects/Filesystem-EXT2/actions/runs/52722904414) passed all 33 cases on both packaged builds, all 12 wide-block layouts and both Secure Boot sector sizes. The [1.0.35 release run](https://github.com/Infiltrator-Projects/Filesystem-EXT2/actions/runs/52725253906) and its [beta APT check](https://github.com/Infiltrator-Projects/Infiltrator-Repository/actions/runs/52725610170) record the previous release. The [release workflow](https://github.com/Infiltrator-Projects/Filesystem-EXT2/actions/workflows/native-release.yml) checks the versioned packages and verifies the published downloads.
 
 ## 7. Source and engineering records
 

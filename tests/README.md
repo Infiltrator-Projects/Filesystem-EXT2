@@ -11,9 +11,9 @@ Run from the repository root. Every command below runs independently after check
 | `make reference` | Verify the 76 archived files and the provider and release manifests | sha256sum |
 | `make handbook` | Validate the printed specimen, file size ceilings, 18 directory hash pairs and identical PDFs | Python 3, C compiler, archived sources |
 | `make early` | E01 builds an 8 MiB image from the Linux 0.99.7 header, modifies it, checks the pre-0.2b boundary | GCC i386 object generation, objcopy, optionally e2fsck |
-| `make test` | All 33 registered cases including Linux lifecycle and control requirements | C++20 hosted compiler, system dynamic loader |
+| `make test` | All 34 registered cases including Linux lifecycle and control requirements | C++20 hosted compiler, system dynamic loader |
 | `make check` | Alias for the complete `make test` run | Same runner as the strict suite |
-| `make exchange` | Six hand-built images, 21 driver geometries, 12 native geometries, bad blocks, boot inode and three HTree hashes | e2fsprogs and standard Linux shell utilities |
+| `make exchange` | Two FAT32 transitions, six hand-built images, 21 driver geometries, 12 native geometries, bad blocks, boot inode and three HTree hashes | e2fsprogs, util-linux blkid and standard Linux shell utilities |
 | `make wide-defaults` | Independent checker on twelve 8 to 64 KiB default layouts | e2fsprogs |
 | `make linux` | Two native kernel boots, both media origins, ten devices and a deliberate repair | QEMU x86, cpio, gzip, gcc, dpkg-deb, e2fsprogs, pinned guest packages |
 | `bash tests/integration/sanitized.sh` | Hosted address, leak and undefined behaviour instrumentation | C++ compiler with sanitizer runtimes |
@@ -31,6 +31,14 @@ build/ext2-spec build/EXT2.so controls
 ```
 
 The runner loads an explicitly supplied module path. The list is tab-separated and records identifier, group, source and intent. A module built elsewhere can be tested by substituting its path. Exit code 0 means every selected case passed, 1 means a behavioural mismatch, 2 means the harness or selection failed and 3 means at least one unbound operation with no other failure. A failed make recipe has Make's own exit status. CI treats any nonzero status as failure. There are no expected-failure inversions.
+
+### Reformatting a former FAT32 volume
+
+[F07](format.hpp) covers [issue 7](https://github.com/Infiltrator-Projects/Filesystem-EXT2/issues/7) with an independently encoded 64 MB prior volume. Run `build/ext2-spec build/EXT2.so F07`. It exercises both 512-byte and 4,096-byte hosts, an empty bootstrap, a bootstrap with code, records with inconsistent geometry, failed reads, invalid requests, cancellation, partial writes, a failed flush and a lost write that the host reported as successful. Every byte of the 1,024-byte prefix is compared. A failed verification must leave the primary EXT2 magic absent.
+
+Run `make exchange` for independent identification. It first requires the previous image to identify as vfat. After formatting, an unfiltered `blkid -p` must return ext2, the label TEST_EXT2 and no phantom partition table on the empty bootstrap. The image must also pass `e2fsck -fn`. A forced filesystem type can hide the original failure. A nonempty FAT32 bootstrap retains its 55 AA trailer. In that case blkid can also report PTTYPE=dos, but it must identify the filesystem as ext2 with its new label.
+
+For a cross-provider comparison, use fresh 2 GB sparse files. Leave a blank control and format the other images through FAT32 0.1.33 (revision `534d8c2077850410fb217b3806182b1afc81fe58`), variant 32, at each sector size. Use partition-relative callbacks and 65,536-byte maximum transfers. Reformat fresh copies of all three images through EXT2 variant 2, flags zero, label TEST_EXT2, with each host sector size. Flush and reopen read-only for probe, mount, check and unmount. Compare the prefix, automatic identification and checker results for all six transitions. The FAT32 provider is only needed for this optional comparison.
 
 ### Regression matrix
 
