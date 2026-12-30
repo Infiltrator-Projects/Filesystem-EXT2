@@ -1,6 +1,6 @@
 # Offline primary sources
 
-This is an archive for reading alongside the [EXT2 implementation handbook](../docs/EXT2-TECHNICAL-REFERENCE.md). The production build never reads, compiles, links or installs this archive. The optional early-layout test uses the original i386 header to emit a disposable image. They are independent works with their own notices and licences. Keep those notices with any copies.
+This is an archive for reading alongside the [EXT2 implementation handbook](../docs/EXT2-TECHNICAL-REFERENCE.md). The production build never reads, compiles, links or installs this archive. The optional early-layout test uses the original i386 header to emit a disposable image. The handbook test compiles the period directory hashing routine in a temporary directory to check its printed vectors. They are independent works with their own notices and licences. Keep those notices with any copies.
 
 | Source | Exact upstream commit | What is included |
 | --- | --- | --- |

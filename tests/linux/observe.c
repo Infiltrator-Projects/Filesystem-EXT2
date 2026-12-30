@@ -31,7 +31,25 @@ static int controls(void){
         }
     }
     REQUIRE(found==3);SAY("LINUX S02 listed both xattrs\n");
-    u32 value=0x13579bdf;
+    u32 value=0;
+    REQUIRE(!ctl(f,0x80086601,&value));
+    const u32 initial=value;
+    value|=0xc0;
+    REQUIRE(!ctl(f,0x40086602,&value));
+    value=0;
+    REQUIRE(!ctl(f,0x80086601,&value) && (value&0xc0)==0xc0);
+    value=initial;REQUIRE(!ctl(f,0x40086602,&value));
+    SAY("LINUX M03 NODUMP and NOATIME set, read and restored\n");
+    // Linux userspace ACL v2 has full entries. The on-disk value uses v1.
+    const u32 acl[]={2,0x00060001,~0u,0x00040002,42,0x00040004,~0u,
+                     0x00040010,~0u,0x00000020,~0u};
+    const char *key="system.posix_acl_access";
+    REQUIRE(!call(188,(long)file,(long)key,(long)acl,sizeof acl,0));
+    u32 saved[11]={0};
+    REQUIRE(call(191,(long)file,(long)key,(long)saved,sizeof saved,0)==sizeof acl);
+    for(int i=0;i<11;i++)REQUIRE(saved[i]==acl[i]);
+    SAY("LINUX M05 ACL named uid 42, access mask 4\n");
+    value=0x13579bdf;
     REQUIRE(!ctl(f,0x40087602,&value));value=0;
     REQUIRE(!ctl(f,0x80087601,&value) && value==0x13579bdf);
     SAY("LINUX S03 generation=0x13579bdf\n");

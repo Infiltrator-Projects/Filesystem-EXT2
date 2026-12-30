@@ -102,7 +102,7 @@ struct Image {
                 L r=base+p;
                 U len=half(r+4),n=at(r+6,(at(SB+96)&2)?1:2);
                 if(bs()==65536 && len==65535) len=65536;
-                NEED(len>=8 && !(len%4) && len<=bs()-p && n<=255 && n+8<=len);
+                NEED(len>=12 && !(len%4) && len<=bs()-p && n<=255 && n+8<=len);
                 if(at(r) && n==name.size() && !std::memcmp(&b.at(r+8),name.data(),n)) return r;
                 p+=len;
             }

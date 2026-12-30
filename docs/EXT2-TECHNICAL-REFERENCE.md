@@ -2,11 +2,31 @@
 
 An offline engineering reference for the second extended filesystem. Revision 0, dynamic revision 1, Linux v2.6.32 and e2fsprogs v1.41.12.
 
+[Illustrated PDF](EXT2.pdf) · [Offline source archive](../reference/README.md) · [Test laboratory](../tests/README.md)
+
+| Foundations | Design and implementation | Media and verification |
+| --- | --- | --- |
+| [01 Scope and evidence](#01-scope-and-evidence) | [16 Directory hash algorithms](#16-directory-hash-algorithms) | [31 A volume in 22 blocks](#31-a-volume-in-22-blocks) |
+| [02 Units and a safe decoder](#02-units-and-a-safe-decoder) | [17 Half-MD4 and checked hash vectors](#17-half-md4-and-checked-hash-vectors) | [32 Decode the specimen by hand](#32-decode-the-specimen-by-hand) |
+| [03 Superblock, common fields](#03-superblock-common-fields) | [18 Owners, permissions and clocks](#18-owners-permissions-and-clocks) | [33 Designing a formatter](#33-designing-a-formatter) |
+| [04 Dynamic superblock and reserved tail](#04-dynamic-superblock-and-reserved-tail) | [19 External extended attributes](#19-external-extended-attributes) | [34 Bad blocks, boot data and expansion space](#34-bad-blocks-boot-data-and-expansion-space) |
+| [05 Feature negotiation and admission](#05-feature-negotiation-and-admission) | [20 Attribute updates, sharing and discovery](#20-attribute-updates-sharing-and-discovery) | [35 Resizing and relocation](#35-resizing-and-relocation) |
+| [06 Group geometry and descriptor records](#06-group-geometry-and-descriptor-records) | [21 POSIX access and default ACLs](#21-posix-access-and-default-acls) | [36 Checking a volume in five passes](#36-checking-a-volume-in-five-passes) |
+| [07 Backups and distributed descriptors](#07-backups-and-distributed-descriptors) | [22 Inode flags and controls](#22-inode-flags-and-controls) | [37 Recovery decisions and alternate roots](#37-recovery-decisions-and-alternate-roots) |
+| [08 Allocation maps and ownership](#08-allocation-maps-and-ownership) | [23 Generation, allocation windows and file handles](#23-generation-allocation-windows-and-file-handles) | [38 Historical profile, March 1993](#38-historical-profile-march-1993) |
+| [09 Inode addressing and fields](#09-inode-addressing-and-fields) | [24 Mount options and admission policy](#24-mount-options-and-admission-policy) | [39 Worked audit of the 8 MiB volume](#39-worked-audit-of-the-8-mib-volume) |
+| [10 Object kinds and special inodes](#10-object-kinds-and-special-inodes) | [25 Mount state and durability](#25-mount-state-and-durability) | [40 Implementation sequence and contracts](#40-implementation-sequence-and-contracts) |
+| [11 Logical blocks and the file size ceiling](#11-logical-blocks-and-the-file-size-ceiling) | [26 Inode placement and free space](#26-inode-placement-and-free-space) | [41 Reproducible laboratory](#41-reproducible-laboratory) |
+| [12 Sparse writes, truncation and symbolic links](#12-sparse-writes-truncation-and-symbolic-links) | [27 Block placement and accounting](#27-block-placement-and-accounting) | [42 Tests and evidence boundaries](#42-tests-and-evidence-boundaries) |
+| [13 Directory records and lookup](#13-directory-records-and-lookup) | [28 Namespace operations and lifetime](#28-namespace-operations-and-lifetime) | [43 Reading a qualification result](#43-reading-a-qualification-result) |
+| [14 Directory changes and path walking](#14-directory-changes-and-path-walking) | [29 Kernel integration and concurrency](#29-kernel-integration-and-concurrency) | [44 Reference register and terminology](#44-reference-register-and-terminology) |
+| [15 Indexed directories and linear compatibility](#15-indexed-directories-and-linear-compatibility) | [30 Mutation ordering without a journal](#30-mutation-ordering-without-a-journal) | [45 Subject index](#45-subject-index) |
+
 ## 01 Scope and evidence
 
-In January 1993 Rémy Card released the second extended filesystem for Linux. It groups nearby data, inodes and their allocation metadata, so a small file can live near its directory. A file name lives in a directory. Its identity, contents and permissions live elsewhere. Removing a name can leave an open file completely usable. A clean unmount has meaning because EXT2 has no journal to replay.
+In January 1993 Rémy Card, Theodore Ts'o and Stephen Tweedie released the second extended filesystem for Linux. It groups nearby data, inodes and their allocation metadata, so a small file can live near its directory. A file name lives in a directory. Its identity, contents and permissions live elsewhere. Removing a name can leave an open file completely usable. A clean unmount has meaning because EXT2 has no journal to replay.
 
-This book uses three distinct baselines. Original format means revision 0, with fixed inodes and old directory records. Dynamic format means revision 1 with individually negotiated features. Linux behaviour means the native EXT2 driver in Linux v2.6.32 with the relevant options compiled in. This mature driver can use both revisions. Its behaviour cannot be projected back onto every kernel since 1993.
+This book uses three distinct baselines. Original format means revision 0, with fixed inodes and old directory records. Dynamic format means revision 1 with individually negotiated features. Chapter 38 records the earlier March 1993 implementation. Unless explicitly dated, Linux behaviour means the native EXT2 driver in Linux v2.6.32 with the relevant options compiled in. This mature driver can use both revisions. Its behaviour cannot be projected back onto every kernel since 1993.
 
 | Question | Start here | Local primary source |
 | --- | --- | --- |
@@ -580,7 +600,7 @@ Entry stride is align4(16 + suffix length). A zero u32 marks the end. Sort by na
 | 5 | Reserved for Lustre | Preserve opaque data |
 | 6 | security.example | example |
 
-Example with B = 1024 and user.k = shared. Store length 1 and index 1 at 32, offset 1016 at 34, zero at 36, size 6 at 40 and k at 48. The entry ends at 52. Put four zero bytes at 52. Value bytes at 1016 through 1021 are followed by two zero padding bytes.
+Example with B = 1024 and user.k = shared. Store length 1 and index 1 at 32, offset 1016 at 34, zero at 36, size 6 at 40 and k at 48. The entry ends at 52. Put four zero bytes at 52. Value bytes at 1016 through 1021 have two zero pad bytes. The entry and block hashes are both 0x6873166f.
 
 ## 20 Attribute updates, sharing and discovery
 
@@ -616,7 +636,7 @@ Some tools place attributes after the 128-byte prefix and i_extra_isize bytes of
 
 ## 21 POSIX access and default ACLs
 
-Linux EXT2 stores the ACL as the value of namespace 2 or 3. The on-disk version is a little-endian u32 equal to 1. Each entry begins with a u16 tag and u16 permissions limited to 0 through 7. Only named users and groups append a u32 ID. The Linux userspace xattr representation has a different header version and full-size entries. Convert at the boundary.
+Linux EXT2 stores the ACL as the value of namespace 2 or 3. The on-disk version is a little-endian u32 equal to 1. Each entry begins with a u16 tag and u16 permissions limited to 0 through 7. Only named users and groups append a u32 ID. Linux userspace uses version 2 and eight-byte entries, filling unused IDs with 0xffffffff. Convert at the boundary.
 
 | Tag | Name | Width | Order and meaning |
 | --- | --- | --- | --- |
@@ -678,7 +698,7 @@ The flags word combines behavioural requests, legacy reservations and layout inf
 
 For creation inherit SECRM, UNRM, COMPR, SYNC, IMMUTABLE, APPEND, NODUMP, NOATIME, COMPRBLK, NOCOMP, JOURNAL_DATA, NOTAIL and DIRSYNC from the parent. Apply the type mask. Directories retain these, regular files lose DIRSYNC and TOPDIR, and other objects keep only NODUMP and NOATIME. TOPDIR itself does not propagate.
 
-The reference GETFLAGS returns user-visible bits. SETFLAGS type-filters the request, preserves nonmodifiable bits and updates the VFS inode flags and ctime. Require a writable mount and the owner or appropriate capability. A change to APPEND or IMMUTABLE additionally requires CAP_LINUX_IMMUTABLE. Exclude active quota files. Append enforcement belongs at open, write, truncate, unlink and rename boundaries. In a directory allow permitted additions without allowing existing names to be removed or replaced.
+The reference GETFLAGS returns bits masked by 0x0003dfff. SETFLAGS type-filters the request, changes only the bits in 0x000380ff, preserves the rest and updates the VFS inode flags and ctime. Require a writable mount and the owner or appropriate capability. A change to APPEND or IMMUTABLE additionally requires CAP_LINUX_IMMUTABLE. Exclude active quota files. Append enforcement belongs at open, write, truncate, unlink and rename boundaries. In a directory allow permitted additions without allowing existing names to be removed or replaced.
 
 ## 23 Generation, allocation windows and file handles
 
@@ -1044,3 +1064,300 @@ Initialise newly valid bits in the old tail. Mark new metadata before counting f
 4. Rebuild maps, descriptor replicas and any surviving reservations. Set out-of-range bitmap tails to one and reconcile counters. Persist the smaller geometry, flush and run an independent check before reducing the device.
 
 Defragmentation uses the same copy, verify, switch and release sequence while leaving geometry unchanged. Preserve holes, file length, metadata, object identity and every hard link. Merging adjacent physical runs is legal only when logical positions are also adjacent. A cancelled move must clearly identify whether a switch was committed.
+
+## 36 Checking a volume in five passes
+
+Run a structural check against a stable byte image. Separate analysis from repair. Produce an evidence record for each problem with its byte address, observed value, expected invariant and candidate owners. Retain unrecognised structures intact. A mutable live volume can change between passes and create apparent contradictions.
+
+### Pass 1, inodes and blocks
+
+Check geometry and reserve the static metadata first. Walk inode tables independently of the inode bitmap. Classify free, deleted, reserved, live and ambiguous records using number, type, links, deletion time and references. Track a candidate live set, directory list, block owner map, attribute owner counts and indirect-page visited set. Walk the complete mapping trees including indirect metadata. Do not follow a special object's inline bytes as addresses. Record out-of-range references, cycles, unexpected overlaps and allocations beyond EOF. Verify sector charges with the exceptions from Chapter 34.
+
+When two ordinary owners claim a block, perform the additional work of passes 1B through 1D. Locate every participating inode and available pathname. Separate valid sharing from conflicting claims. An explicit operator decision may allow cloning a block to preserve both owners. A conservative automatic repair must stop at ambiguity.
+
+### Pass 2, directory structure
+
+For each known directory walk every record with the Chapter 13 bounds checks. Check dot entries, inode ranges, active names, duplicate names, links to missing objects and type hints. Record a directed graph of reachable names, candidate parents and observed reference counts. A directory index can be regenerated only if its leaf names are independently recoverable.
+
+### Pass 3, connectivity
+
+Start at root. Follow ordinary child-directory names, recording parentage without treating dot entries as forward edges. Detect cycles and directories with multiple parents. Reconnect a detached intact tree by its root once, then repair its dot-dot link. Rewalking after each graph-changing phase prevents reconnecting every descendant independently.
+
+### Pass 4, references
+
+Compare actual incoming names, including the two dot conventions, against each inode's link count. Reconcile unreferenced objects according to liveness and recovery policy. Recompute counts after a reconnection. Never apply an offline orphan rule to a still-open unlinked object on a live mount.
+
+### Pass 5, maps and totals
+
+Regenerate both allocation maps with padding. Compare them bit by bit to the stored maps, then recompute free blocks, free inodes and used directories in each group and the superblock. Recheck every changed structure. Only after the full check succeeds may maintenance counters and eligible state be updated. The archive contains the pass implementations in [e2fsck](../reference/e2fsprogs-1.41.12/e2fsck).
+
+## 37 Recovery decisions and alternate roots
+
+A superblock describes the recording geometry, not every change since its last write. An active superblock can have better counters than a backup. A valid-looking backup can belong to an earlier format on the same media. Require independent evidence before reconstructing either.
+
+### Recover a missing primary
+
+1. Work from a stable copy. If partial fields survive, enumerate plausible B, F and G values within device bounds. For each candidate backup group calculate first(g) times B. A search for 53 ef alone is insufficient.
+2. At each candidate require magic at +56, plausible revision, supported geometry, a consistent group index where present, and consistent T, J, W and UUID across surviving copies. Original volumes lack a UUID. Use extra structural evidence for them.
+3. Locate the descriptor pages according to the candidate's own layout. Validate all bitmap and table spans, including groups without superblocks. Check inode 2, its mapped directory, dot semantics and sample independent file mappings.
+4. Choose a source explicitly. Read without rewriting. Rebuild the primary's group number as zero, restore the correct primary descriptors and recompute current maps and counters from evidence. Preserve boot bytes and retain an unclean state throughout.
+5. Flush, reopen through the primary, check all five passes and compare critical file contents. Regenerate affected copies under an explicit policy.
+
+For B = 1024 and G = 8192 the first backup is block 8193 at byte 8389632. A utility taking filesystem blocks receives 8193. A Linux sb argument also happens to receive 8193 here. At 4 KiB those two numbers differ by a factor of four.
+
+### Repair decisions
+
+| Evidence | Action with sufficient independent evidence |
+| --- | --- |
+| One valid owner, allocation bit clear | Restore the bit and recount |
+| Correct graph, wrong link count | Replace count with observed references |
+| Wrong file type hint | Copy the authoritative inode type |
+| Child has one proved parent | Repair dot-dot and recompute counts |
+| Live unlinked file on an offline volume | Reconnect under a unique lost+found name |
+| Stale aggregate counters | Recompute from validated maps |
+| Invalid record length hiding names | Preserve bytes and stop speculative parsing |
+| Conflicting ordinary block owners | Stop automatic repair and identify all owners |
+
+An offline reconnection policy can use # followed by the inode number, with a collision-safe suffix. Ensure lost+found itself is a valid reachable directory. A repeated successful repair should discover no further changes. An unsuccessful repair must leave original evidence available.
+
+## 38 Historical profile, March 1993
+
+Linux 0.99.7 contains EXT2 0.2c dated 6 March 1993. It is an early surviving implementation, later than the January introduction. The original [header](../reference/linux-0.99.7/include/linux/ext2_fs.h), [mount code](../reference/linux-0.99.7/fs/ext2/inode.c), [directory reader](../reference/linux-0.99.7/fs/ext2/dir.c) and [name operations](../reference/linux-0.99.7/fs/ext2/namei.c) are stored beside this book. These files establish the early layout without assuming later fields existed.
+
+| Location | March 1993 interpretation | Mature interpretation |
+| --- | --- | --- |
+| Super +52 | Four padding bytes | Two mount-count fields |
+| Super +56 | Magic 0xef53 | Same signature |
+| Super +58 | Valid flag | Valid and error bits |
+| Super +60 onwards | Reserved | Errors, checks, revision and extensions |
+| Inode +100 | i_version | i_generation |
+| Inode +108 | i_dir_acl | Also high regular-file length |
+| Inode +112 | Two-byte fragment address | Four-byte fragment address |
+| Inode +114, +115 | Fragment number and size | Upper bytes of fragment address |
+| Inode +116 to +127 | Three reserved words | Later OS-specific tail |
+| Directory +6 | Two-byte name length | Can split into length and type |
+
+### A declaration larger than a block
+
+The original compiler model has four-byte unsigned long and two-byte unsigned short. The 60-byte superblock prefix plus the declared 243 reserved words totals 1032 bytes. Yet the driver reads block 1 with BLOCK_SIZE and copies exactly one 1024-byte buffer. Writing sizeof(struct ext2_super_block) would overwrite eight bytes of the descriptor table. The E01 test compiles the header with the i386 data model and extracts exactly the on-disk portion.
+
+The 0.2c mount clears s_valid and records mount time on a writable mount. The later mount counter cannot be required of this version. Its descriptor is 32 bytes. Its superblock write path copies the superblock and descriptors throughout the groups. Its symlink code already distinguishes inline text from mapped text by block count.
+
+### Earlier magic 0xef51
+
+The pre-0.2b descriptor is 16 bytes, with the first three block addresses and the two free counts. The historical conversion copies these fields to the expanded stride and changes the magic. The old code restricts conversion to at most 262144 blocks. Recognition and conversion are distinct operations. The present provider is tested for refusal without modification of this earlier encoding. E01 is a compiler-layout and media test. It does not boot a 1993 kernel.
+
+## 39 Worked audit of the 8 MiB volume
+
+Start with the Chapter 31 specimen. Analyse each edit on a fresh copy. Offsets are absolute decimal bytes. The expected result is derived from the other structures. It does not depend on a particular checker's message text.
+
+| Edit | Evidence and expected diagnosis |
+| --- | --- |
+| 3074 from 3f to 1f | Bit 21 cleared. Inode 11 still owns block 22 |
+| 4097 from 07 to 03 | Inode 11 appears free despite the hello entry |
+| 6426 from 01 to 05 | Five recorded links and only one live reference |
+| 6428 from 02 to 00 | Zero sectors reported for one mapped 1 KiB block |
+| 6440 from 16 to 15 hex | File points to root's block 21, an ownership conflict |
+| 6440 to 03 hex | File points into the block allocation bitmap |
+| 21532 and 21533 to zero | Third directory length becomes zero |
+| 21528 through 21531 to zero | Inode 11 loses its only name |
+| 1036 from e9 to e8 hex | One fewer free block reported globally |
+
+### Reconstruct a damaged but unique owner
+
+At 6440 decode the first data pointer as 22. Validate its range and the lack of any other owner. The block is in group zero, with bit number 22 - 1 = 21. The relevant byte is 3072 + floor(21 / 8) = 3074 and mask is 0x20. Restoring 0x1f OR 0x20 yields 0x3f. The free count on the undamaged volume is 8169, encoded e9 1f 00 00. If that total never changed, restoring the bit alone already reconciles it.
+
+### Why a conflicting claim is different
+
+If inode 11 instead points to block 21, both the directory and the file claim it. Block 22 still contains ext2! and its bit might still be set, but unused bytes do not prove prior ownership. A checker must not silently redirect the file just because that interpretation is plausible. Retain the observed graph, prevent allocation over it and return a diagnostic carrying both object numbers and the physical block.
+
+### Regression requirements
+
+Check the original bytes before and after rejected operations, including the boot prefix. For a successful repair, close and reopen on a new session. Compare surviving file contents, rerun all counts and check a second repair reports no work. Simulate a failed flush during repair and ensure the original evidence survives or a persistent recovery error is returned.
+
+## 40 Implementation sequence and contracts
+
+Start with input and output functions that accept explicit offsets and lengths. Provide a read-only mode, a flush with stated guarantees, a source of time and, if creating UUIDs, a suitable random source. Bound memory use independently of a volume's declared size. The following stages are independently testable.
+
+| Stage | Deliverable | Exit condition |
+| --- | --- | --- |
+| 1 | Bounded little-endian codec | Parse the early specimen without native casts |
+| 2 | Geometry and features | Locate every descriptor, including group 32 |
+| 3 | Inodes and maps | Reproduce tables and valid zero-bit totals |
+| 4 | Mappings and file reads | Recover actual bytes, holes and all indirect paths |
+| 5 | Directory and path reader | Enumerate records, resolve links and reject malformed spans |
+| 6 | Read-only checker | Classify special owners, duplicates and unreachable trees |
+| 7 | Formatter | Independently open new volumes with both revisions |
+| 8 | Allocator and writes | Pass exhaustion, zero-fill, truncation and maximum-length checks |
+| 9 | Namespace mutation | Preserve references across rename and last unlink |
+| 10 | Metadata and policy | Demonstrate flags, generation, IDs, ACL and xattr visibility |
+| 11 | Mount and sync | Observe transitions on media at each lifecycle stage |
+| 12 | Recovery and resizing | Recheck after interrupted operations and group changes |
+
+### Interface design
+
+Represent a missing block, EOF, an unreadable block and a corrupt pointer as different results. Use bounded structures for component names and raw attributes. Keep a volume generation for host handles separate from i_generation. Implement a directory iterator that can stop after any record. Make allocation and freeing the only functions allowed to change allocation counters. Require every mutating path to describe its intended changes and error cleanup.
+
+### Invariants worth checking after every operation
+
+The logical sizes, mapping depths and sector charges agree. A reference never names a freed object. A zero bitmap bit has no current owner. Reserved space and bad blocks are accounted for exactly once. Directory records exactly tile their chunks. A reachable directory has one parent except for root. The last link does not invalidate an open stream. Reopening on another implementation yields the same names, contents and representable metadata.
+
+No test should obtain its expected record layouts from the implementation it is evaluating. A compiler emitting 1993 structures, a manual byte assembler, a native guest and independent tools catch different classes of mistakes.
+
+## 41 Reproducible laboratory
+
+All commands here run from the repository root. Build and offline verification use the checked-out source. The provider build uses the compiler toolchain and shell. The hosted test runner uses C++20 standard-library facilities and the system dynamic loader. Historical observations and independent tools are extra test environments. None becomes a shared-library dependency of EXT2.so.
+
+```sh
+make
+make reference
+make build/ext2-spec
+build/ext2-spec --list
+build/ext2-spec build/EXT2.so F05
+make early
+make check
+make test
+```
+
+The strict suite runs every registered case and returns failure for a mismatch or missing operation. The check target runs the layout, object, recovery and host integration groups. It is a subset. The early test uses GCC's i386 object mode and objcopy, with no 32-bit runtime needed. The source archive can be verified separately with `sha256sum -c reference/SOURCES.sha256`.
+
+### Independent media
+
+```sh
+make exchange
+make wide-defaults
+lab=$(mktemp -d)
+build/ext2-spec build/EXT2.so image hand "$lab/example.img" 0 0
+od -An -tx1 -j1080 -N4 "$lab/example.img"
+debugfs -R 'cat /hello' "$lab/example.img"
+e2fsck -fn "$lab/example.img"
+```
+
+The image hand parameters are revision and block-size exponent. The image commands require new destinations. The independent scripts use e2fsprogs in temporary directories. The expected bytes at 1080 are 53 ef 01 00. The expected file output is ext2! followed by a line feed.
+
+### Native guest
+
+`make linux` uses an x86-64 QEMU software-emulation guest, cpio, gzip, GCC, dpkg-deb, e2fsprogs and the ten historical Debian packages listed with SHA-256 in [squeeze.lock](../tests/linux/squeeze.lock). With an existing local package cache run `SQUEEZE_CACHE=/absolute/cache make linux`. Use the archive basenames from column two. Without a cache this optional test downloads the pinned packages. The source reference is readable entirely offline. It does not include a virtual machine or those binary packages.
+
+The guest boots its own EXT2 module, creates five volumes and modifies five made by the provider. The provider reads and updates all ten. The second boot checks the returned images, including a deliberate free-count error on one disposable disk. No physical disks or guest network are involved.
+
+## 42 Tests and evidence boundaries
+
+Each suite case has a stable identifier and a primary source. The initial letter groups related assertions. The [registry](../tests/suite.cpp) is the executable list. The host adapter has no access to private provider code.
+
+| Cases | Independent behaviour being checked |
+| --- | --- |
+| E01 | 1993 i386 compiler layout, read and rewrite, older signature refusal |
+| F01, F02 | Manual images, revision and size matrix, descriptor counts |
+| F03, F04 | Backups, descriptor growth, feature and geometry admission |
+| F05, F06 | Direct through triple-indirect, holes, size bounds and promotion |
+| N01, N05 | Names, parents, link counts and 512-entry directory stream |
+| N02, N03 | Short and long links, devices, FIFO and socket |
+| N04 | Open lifetime through unlink and same-name recreation |
+| M01, M02 | Ownership, inheritance, time range and access-time policy |
+| M03 | Flag inheritance and protected operations |
+| M04, M05 | Attribute sharing, ACL inheritance, masks and mode equivalence |
+| R01 to R03 | Repairs, ambiguity refusal, secondary superblock restoration |
+| A01 | Resource exhaustion, reserved user and group |
+| S01 | Writable mount and unmount superblock history |
+| S02 | Discover attribute names without knowing them beforehand |
+| S03, S04 | Generation controls and reservation goal changes |
+| P01 to P04 | Host relocation, trim, faults, cancellation, sector sizes and GPT |
+
+### Distinguishing claims
+
+An observed byte mismatch is a failed test. An operation for which no real transport is bound is reported as UNBOUND. The native guest executes the system calls independently. In the module suite the test-side actions in linux.hpp describe the required postconditions once the interface can reach them. An unbound operation is never a successful result.
+
+The P cases are host engineering requirements. They do not turn partition planning, trim, cancellation or relocation into mandatory original Linux EXT2 features. Likewise explicit revision promotion, refusal to guess ownership, and rollback after a host error are project policies. Use the Linux sources for the original behaviours and the independent checker for disk structure.
+
+The suite intentionally does not certify concurrency across all schedulers, complete VFS policy enforcement, every hardware flush implementation, every kernel configuration, or every platform page size. Register a new case when a valid image or observable operation reveals a missing rule. Keep the failing image recipe independent of the proposed fix.
+
+## 43 Reading a qualification result
+
+The following observations describe the 1.0.34 C++20 driver examined during this reference rewrite. They do not redefine Linux. A different build must be measured again. The [test guide](../tests/README.md) explains which jobs to run and how to interpret them.
+
+### Native discrepancies
+
+The guest advances the writable mount count, records the new mount time and exhibits valid-bit values 1, 0, 0, 1 before mount, after mount, after a write and on clean close. In the module specimen a count of 5 and timestamp 1600000000 remained unchanged. Both original and dynamic media stayed marked valid over the ordinary writable steps. Chapter 25 and S01 record this distinction.
+
+The reference guest lists both created attribute names, persists a generation of 0x13579bdf and reads reservation goals of 32, 1027 and 0. The current provider interface has a keyed attribute getter and setter but no corresponding discovery, generation and reservation operations. Inspecting a raw inode or a known key cannot demonstrate that an application can issue those calls.
+
+### Wide-block compatibility
+
+The independent wide-image matrix runs the same three revision and inode profiles at each of 8, 16, 32 and 64 KiB. With G explicitly set to 8192, the tested images were accepted by e2fsck 1.47.0. With the provider's default G of 65536 the tool rejected all twelve generated images at superblock admission. This is a tool-interchange result outside the 4 KiB-page guest's mount range. Keep both profiles and report both outcomes.
+
+### Reading the fault counts
+
+For rename over an existing file, deletion and a 128 KiB handle write, first count every host read, write, allocation and barrier. Repeat the operation from the same baseline once per event, injecting a failure at that event. A failed write changes half of its requested bytes before it reports failure. Compare all bytes, return status, progress and outstanding allocations. Repeat with snapshots at successful flush boundaries. The event count can vary by build. A passing run is evidence for the observed paths, not proof against every power-loss sequence.
+
+## 44 Reference register and terminology
+
+### Sources preserved in this checkout
+
+| Local directory | Contents and use |
+| --- | --- |
+| reference/linux-0.99.7 | EXT2 0.2c implementation and three original headers |
+| reference/linux-2.6.32 | Native EXT2 driver, selected headers and original documentation |
+| reference/e2fsprogs-1.41.12 | Selected formatter, library, checker, resizer and manual sources |
+
+The [register](../reference/README.md) identifies the exact commits, licences and scope. The [manifest](../reference/SOURCES.sha256) covers individual archived files. These preserved source excerpts and complete EXT2 driver directories are reading material and independent evidence. They are not a complete kernel or utility build tree.
+
+### Source lookup
+
+For old conversion and valid flags consult the early fs/ext2/inode.c. For the mature mount path use super.c, for masking and controls ioctl.c and include/linux/ext2_fs.h. Follow ialloc.c and balloc.c for placement, inode.c for indirect trees, dir.c for chunks, namei.c for mutations, symlink.c for link reads and file.c for file operations. Attribute details are in xattr.c, xattr.h and the namespace-specific files. ACL decoding is in acl.c and acl.h.
+
+For creation read misc/mke2fs.c, initialize.c, alloc_tables.c, newdir.c and rw_bitmaps.c. For special reservations inspect bb_inode.c and res_gdt.c. Reproduce directory indexes with dirhash.c and e2fsck/rehash.c. For recovery start at e2fsck/super.c then pass1.c, pass1b.c and pass2.c through pass5.c. For transformations consult resize/resize2fs.c. The two manual templates under misc describe period tool options.
+
+### Glossary
+
+| Term | Meaning in this book |
+| --- | --- |
+| ABI | Calling convention and binary request structures |
+| Block | Filesystem allocation and mapping unit of B bytes |
+| Chunk | Directory record region of one filesystem block |
+| EA | Extended attribute, a named byte value |
+| GDT | Group descriptor table |
+| Group | Contiguous region with local bitmaps and an inode table |
+| HTree | Hash-indexed directory compatible with linear record scans |
+| Inode | Numbered record identifying an object independently of names |
+| Leaf | Final data reference, or final name-bearing index block |
+| Sector | Device transfer unit or fixed 512-byte accounting unit, as stated |
+| VFS | Kernel layer common to filesystem implementations |
+
+## 45 Subject index
+
+Numbers refer to chapters. The PDF contents and outline jump directly to the named chapters. The Markdown edition can be searched by field name, operation, diagnostic or stable test identifier.
+
+| Subject | Chapters | Subject | Chapters |
+| --- | --- | --- | --- |
+| Access control | 18, 21, 22 | Allocation maps | 06, 08, 27 |
+| Alternate superblock | 07, 24, 37 | Attribute block | 19, 20 |
+| Bad blocks | 10, 34, 36 | Bitmap padding | 08, 31 |
+| Block addressing | 02, 11 | Boot loader | 10, 34 |
+| Byte order | 02, 03, 09 | Case sensitivity | 13, 14 |
+| Check intervals | 03, 25 | Checking passes | 36, 37, 39 |
+| Clean state | 25, 30, 38 | Common V2 | 01, 40, 42, 43 |
+| Counters | 03, 06, 27 | Credentials | 18, 21, 24 |
+| Default ACL | 21 | Defragmentation | 35 |
+| Device numbers | 10 | Directory hashing | 15, 16, 17 |
+| Directory records | 13, 14, 32 | Dirty state | 25, 30 |
+| Error policy | 24, 25, 37 | Extended attributes | 19, 20, 21 |
+| Feature bits | 04, 05 | File size | 09, 11, 12 |
+| File type | 10, 13 | Flags | 22, 23 |
+| Formatting | 31, 32, 33 | Fragments | 03, 09, 38 |
+| Generation | 09, 23 | Geometry | 02, 06, 33 |
+| Group descriptors | 06, 07 | Hard links | 14, 28 |
+| Historical layouts | 01, 38 | Holes | 11, 12 |
+| Indirect pointers | 11, 12, 34 | Inode lifetime | 09, 28 |
+| ioctl | 22, 23 | Label and UUID | 04, 33 |
+| Large files | 11, 12 | Link counts | 14, 28, 36 |
+| Locking | 28, 29 | lost+found | 33, 36, 37 |
+| META_BG | 07, 35 | Mount options | 24, 25 |
+| Orlov allocation | 26 | Path traversal | 13, 14 |
+| Power failure | 30, 36, 43 | Quota boundaries | 27, 29 |
+| Recovery | 36, 37, 39 | Rename | 28, 30 |
+| Reservation windows | 23, 27 | Reserved GDT | 34, 35 |
+| Resizing | 34, 35 | Sector accounting | 09, 11, 12 |
+| Sparse superblocks | 07 | Symbolic links | 12, 14 |
+| Test execution | 41, 42, 43 | Timestamps | 18, 25 |
+| Truncation | 12, 29 | Wide blocks | 13, 33, 43 |

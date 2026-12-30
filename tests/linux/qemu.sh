@@ -51,7 +51,7 @@ boot(){
     grep -E '^(LINUX|ORIGIN|ACCEPT|CREATED|RETURNED|2[.]6)' "$1.log"
 }
 boot round1 CREATED
-for id in S01 S02 S03 S04; do grep -q "^LINUX $id" round1.log; done
+for id in S01 S02 S03 S04 M03 M05; do grep -q "^LINUX $id" round1.log; done
 for x in {a..j}; do
     task=guest
     if [[ $x == [ghij] ]]; then task=grow; fi

@@ -46,7 +46,9 @@ else
         dev=/dev/vd$x
         echo "ORIGIN $dev"
         if [ "$x" = f ] || [ "$x" = b ]; then /observe "$dev" before; fi
-        $b mount -t ext2 -o user_xattr,reservation "$dev" /mnt
+        opts=user_xattr,reservation
+        if [ "$x" = f ]; then opts=$opts,acl; fi
+        $b mount -t ext2 -o "$opts" "$dev" /mnt
         if [ "$x" = f ] || [ "$x" = b ]; then /observe "$dev" open; fi
         if [ "$x" = f ]; then /observe; fi
         if [ -e /mnt/alias ]; then

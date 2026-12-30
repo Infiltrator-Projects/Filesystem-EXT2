@@ -53,6 +53,10 @@ inline int exchange(int argc,char **argv){
             d.expectAttr("/linux-control","user.first","a");
             d.expectAttr("/linux-control","user.second","b");
             NEED(a.at(a.inode(a.find("linux-control"))+100)==0x13579bdf);
+            Bytes access{1,0,0,0,1,0,6,0,2,0,4,0,42,0,0,0,4,0,4,0,16,0,4,0,32,0,0,0};
+            Bytes got(64);U returned=0;
+            OK(mod->meta->get_acl(d.v,"/linux-control",got.data(),got.size(),&returned));
+            NEED(returned==access.size() && std::equal(access.begin(),access.end(),got.begin()));
         }
         if(mode=="grow"){
             NEED(a.groups()==24 && a.b.size()==36*MiB);

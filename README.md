@@ -15,7 +15,12 @@
 
 ## 1. Purpose and format scope
 
-Filesystem-EXT2 1.0.34 implements the second extended filesystem for InfiltratorOS. The reference is [Linux 2.6.32 EXT2](https://github.com/torvalds/linux/tree/v2.6.32/fs/ext2), covering the original revision 0 and dynamic revision 1. [Native compatibility](docs/NATIVE-COMPATIBILITY.md) records the format rules, build requirements, tests and limits of this source tree. The earlier 1.0.33 release has a [separate qualification record](docs/CXX20-QUALIFICATION.md).
+Filesystem-EXT2 implements the second extended filesystem for InfiltratorOS. The driver on this branch is still 1.0.34. The new reference and tests distinguish the early Linux 0.99.7 layout, original revision 0, dynamic revision 1 and native Linux 2.6.32 behaviour.
+
+- **[Linux EXT2 implementation handbook](docs/EXT2-TECHNICAL-REFERENCE.md)** covers 45 chapters, from the block maps and inode fields to allocation, recovery, resizing and verification. [Open the illustrated PDF](docs/EXT2.pdf).
+- **[Build an 8 MiB volume from first principles](docs/EXT2-TECHNICAL-REFERENCE.md#31-a-volume-in-22-blocks)** and check it against the [independent image constructor](tests/image.hpp).
+- **[Offline original sources](reference/README.md)** preserve the Linux drivers and selected e2fsprogs routines with their licences and exact provenance.
+- **[EXT2 conformance laboratory](tests/README.md)** lists the tests, operating-system evidence and open discrepancies.
 
 ## 2. On-disk architecture and invariants
 
@@ -23,7 +28,7 @@ Superblock and group descriptors locate inode and block allocation bitmaps and i
 
 ## 3. Common V2 implementation and capabilities
 
-The production target builds one freestanding C++20 implementation of `EXT2.so`. It exports the existing `infiltrator_filesystem_api_v2` C entry point. The Common V2 host supplies bounded sector I/O, memory, durability and optional services. The existing C implementation and platform adapters remain available for comparison and fixture tests. The installed driver does not link them.
+The production target builds one freestanding C++20 implementation of `EXT2.so`. It exports the existing `infiltrator_filesystem_api_v2` C entry point. The Common V2 host supplies bounded sector I/O, memory, durability and optional services. The historical C implementation and platform adapters remain available as migration records. The installed driver does not link them.
 
 The provider implements core operations, file and directory handles, POSIX metadata, hard and symbolic links, special inodes, extended attributes, ACLs, format profiles, volume maintenance, physical allocation queries and relocation. Format variant 2 keeps the existing 4 KiB Linux revision 1 default. Variant 0 selects 1 KiB revision 0. The [layout and mount options](include/ext2_format.h) select other native geometries, features and Linux policies. Common V2 defines how the host calls the provider. All EXT2 format decisions are local. The driver exposes no snapshots, alternate data streams, extents-based storage or journal.
 
@@ -46,21 +51,17 @@ bash standalone/build.sh --profile aggressive --output build/native/EXT2.so
 
 The default output is `build/EXT2.so`. The [ABI header](include/infiltratr/filesystem_module_v2.h) is included. Neither build fetches code or requires another project, a system SDK, libc headers, C++ library headers or an external filesystem library. Each build checks for zero undefined dynamic symbols, zero shared library requirements and a single Common V2 entry point.
 
-`make install DESTDIR="$PWD/stage"` stages the module and manual. The Debian package installs `/System/Filesystems/EXT2.so` and `/System/Resources/Documentation/Filesystem-EXT2.pdf`. Its source-first installer accepts `--source DIRECTORY` for an offline build from a matching checkout or archive. See [packaging and test tools](docs/NATIVE-COMPATIBILITY.md#building-and-verifying) for details.
+`make install DESTDIR="$PWD/stage"` stages the module and manual. The Debian package installs `/System/Filesystems/EXT2.so` and `/System/Resources/Documentation/Filesystem-EXT2.pdf`. Its source-first installer accepts `--source DIRECTORY` for an offline build from a matching checkout or archive. Both packaging paths use the checked-in PDF. Regenerating it with `python3 tools/render_reference.py` is a maintainer step that uses ReportLab 4.4.10.
 
 ## 6. Qualification and limitations
 
-The [branch workflow](https://github.com/Infiltrator-Projects/Filesystem-EXT2/actions/workflows/ext2-cxx20.yml?query=branch%3Arewrite%2Fext2-native-completion) verifies the [provider](docs/PROVIDER.sha256) and [release inputs](docs/RELEASE.sha256). It tests both media origins in an original Linux 2.6.32 guest, Linux utilities, BOOT under UEFI Secure Boot, offline packages, rollback, fault injection and hosted sanitizers. Each run identifies the exact source commit. [Test coverage and limits](docs/NATIVE-COMPATIBILITY.md#verification-matrix) distinguish the reference guest from wider-block image checks and physical hardware.
+Run `make reference` to verify all three manifests. Run `make test` for the complete registered suite. Run `make early` and `make handbook` for the 1993 structure and printed examples, `make exchange` and `make wide-defaults` for independent media checks, and `make linux` for the original Linux driver in a virtual machine. The [test guide](tests/README.md) describes tool and cache requirements. The [branch workflow](https://github.com/Infiltrator-Projects/Filesystem-EXT2/actions/workflows/ext2-cxx20.yml?query=branch%3Arewrite%2Fext2-linux-reference) runs package, firmware and sanitiser checks independently.
 
-## 7. Technical references and provenance
+**Native parity is incomplete.** The strict suite exposes a writable mount-state discrepancy and missing bindings for extended attribute enumeration, inode generation and allocation reservation controls. Independent e2fsck checks also reject the default 8 to 64 KiB group geometries. The explicit 8192-block group profiles pass. The production module, ABI and version have not been changed by this test and documentation work.
 
-- [C++20 driver](cpp20/provider.cpp) and [historical C provider](module/ext2_common.c)
-- [Native design](native/filesystems/ext2/DESIGN.md)
-- [Migration and source history](MIGRATION_STATUS.md)
-- [Original-format reference source](docs/EXT2.pdfstreams) and [PDF](docs/EXT2.pdf)
-- [Project philosophy](docs/PHILOSOPHY.md)
-- [Common ABI](https://github.com/Infiltrator-Projects/Libraries)
+## 7. Source and engineering records
 
-The original-format reference and historical migration notes describe different evidence from the current production provider. When descriptions disagree, the current exported descriptor, implementation, executable tests and exact-revision release evidence take precedence.
-
-The [engineering reference](docs/EXT2-TECHNICAL-REFERENCE.md) adds field-level original-format guidance. The earlier manual is retained as a historical appendix in the PDF.
+- [C++20 provider](cpp20/provider.cpp) and [format and mount options](include/ext2_format.h)
+- [Driver source checksums](docs/PROVIDER.sha256), [release input checksums](docs/RELEASE.sha256) and [archived source checksums](reference/SOURCES.sha256)
+- [Earlier 1.0.33 qualification](docs/CXX20-QUALIFICATION.md) and [historical 1.0.34 qualification](docs/NATIVE-COMPATIBILITY.md)
+- [Migration history](MIGRATION_STATUS.md) and [engineering principles](docs/PHILOSOPHY.md)
