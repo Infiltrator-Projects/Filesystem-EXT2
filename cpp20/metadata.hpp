@@ -80,6 +80,7 @@ inline int getAttr(void *id,const char *path,const char *key,void *buf,U32 cap,U
         } else {
             Key k;
             EXT_TRY(k.parse(key));
+            EXT_TRY(k.access(tx.v));
             EXT_TRY(Attributes(tx,n).find(k,value));
         }
         *bytes=value.size;
@@ -111,6 +112,7 @@ inline int changeAttr(void *id,const char *path,const char *key,const void *buf,
         }
         Key k;
         EXT_TRY(k.parse(key));
+        EXT_TRY(k.access(tx.v));
         return Attributes(tx,n).set(k,{static_cast<const Byte *>(buf),len},flags,erase);
     });
 }
@@ -124,6 +126,70 @@ inline int getAcl(void *id,const char *path,void *buf,U32 cap,U32 *bytes) {
 inline int setAcl(void *id,const char *path,const void *buf,U32 bytes) {
     if (buf && !bytes) return invalid;
     return changeAttr(id,path,accessAcl,buf,bytes,0,!buf);
+}
+inline int listAttr(void *id,const char *path,char *names,U32 capacity,U32 *required) {
+    if (!required) return invalid;
+    *required=0;
+    if (!names && capacity) return invalid;
+    return lookup(id,path,[&](Mutation &tx,Inode &n,Name){
+        return Attributes(tx,n).list(names,capacity,required);
+    });
+}
+inline bool isOwner(const Volume &v,const Inode &n) {
+    return !v.policy.uid || v.policy.uid==v.readId(n.raw+2,n.raw+120);
+}
+inline int getGeneration(void *id,const char *path,U32 *out) {
+    if (!out) return invalid;
+    *out=0;
+    return lookup(id,path,[&](Mutation &,Inode &n,Name){
+        *out=u32(n.raw+100);
+        return ok;
+    });
+}
+inline int setGeneration(void *id,const char *path,U32 value) {
+    return lookup(id,path,[&](Mutation &tx,Inode &n,Name){
+        Volume &v=tx.v;
+        if (!isOwner(v,n)) return denied;
+        EXT_TRY(preflight(v));
+        put32(n.raw+100,value);
+        n.touch(v,false);
+        // An administrative version change does not invalidate descriptors
+        // already referring to this inode. Update pins only after durability.
+        EXT_TRY(tx.commit(true));
+        for (Handle *h=v.handles;h;h=h->next)
+            if (h->number==n.number) h->generation=value;
+        return ok;
+    });
+}
+inline int getReservation(void *id,const char *path,U32 *out) {
+    if (!out) return invalid;
+    *out=0;
+    return lookup(id,path,[&](Mutation &tx,Inode &n,Name){
+        if (n.type!=file || (tx.v.policy.flags&IFS_EXT2_NO_RESERVATION)) return unsupported;
+        auto *r=tx.v.window(n.number);
+        if (!r) return unsupported;
+        *out=r->goal;
+        return ok;
+    });
+}
+inline int setReservation(void *id,const char *path,U32 blocks) {
+    return lookup(id,path,[&](Mutation &tx,Inode &n,Name){
+        Volume &v=tx.v;
+        if (n.type!=file || (v.policy.flags&IFS_EXT2_NO_RESERVATION)) return unsupported;
+        if (!isOwner(v,n)) return denied;
+        EXT_TRY(preflight(v));
+        auto *r=v.window(n.number);
+        if (!r) {
+            void *mem=v.allocate(sizeof(Reservation));
+            if (!mem) return oom;
+            r=new(mem) Reservation{v.windows,n.number};
+            v.windows=r;
+        }
+        // Linux 2.6.32 copies an int to an unsigned short before clamping.
+        r->goal=least(uint16_t(blocks),IFS_EXT2_RESERVATION_MAX);
+        r->discard();
+        return ok;
+    });
 }
 } // namespace ext2
 

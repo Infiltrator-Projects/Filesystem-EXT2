@@ -21,7 +21,7 @@ inline int addAt(Mutation &tx,Inode &parent,Name name,U32 type,
     EXT_TRY(Allocator(tx).reserve(true,(parent.number-1)/v.ipg,ino,type==directory));
     EXT_TRY(child.load(tx,ino,true));
     Byte *p=child.raw;
-    U32 generation=u32(p+100)+1;
+    U32 generation=v.freshGeneration(u32(p+100));
     memset(p,0,v.inodeBytes);
     child.type=type;
     U32 mode=type==directory || type==link ? 0777 : type==file ? 0666 : 0600;
@@ -74,6 +74,7 @@ inline int reclaim(Mutation &tx,Inode &victim) {
     put32(victim.raw+20,tx.v.now());
     put32(victim.raw+100,generation);
     victim.table->kind=Kind::retire;
+    tx.retired=victim.number;
     return Allocator(tx).freeInode(victim.number,victim.type==directory);
 }
 

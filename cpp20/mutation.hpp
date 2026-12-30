@@ -20,6 +20,8 @@ class Mutation {
     Page *index[buckets]{};
     Page *list{};
     Byte saved[1024]{};
+    Reservation *current{},*fresh{};
+    Reservation pending{};
     int send(Page &p, const Byte *data) {
         p.attempted=true;
         return v.write(v.offset(p.block),data,v.bs);
@@ -64,11 +66,11 @@ class Mutation {
         EXT_TRY(stage(Kind::retire));
         EXT_TRY(stage(Kind::bitmap));
         EXT_TRY(stage(Kind::summary));
-        put32(sb+48,v.now() ? v.now() : u32(sb+48));
+        v.superTime(sb,48);
         EXT_TRY(state(sb,2));
-        // An unlinked inode held by a file descriptor still owns blocks.
-        // A crash in that window must require native consistency checking.
-        return state(sb,(v.unlinked+U32(orphan!=0)>U32(closing)) ? 0 : 1);
+        // A durable operation ends with the mount still active. Only the
+        // final unmount is allowed to restore the saved valid bit.
+        return state(sb,v.mountState&2u);
     }
     void undo(Byte *work) {
         // A failing flush has an indeterminate persistence result. Mark the
@@ -87,7 +89,26 @@ class Mutation {
 public:
     Volume &v;
     Byte sb[1024]{};
-    U32 hint,orphan{};
+    U32 hint,orphan{},truncated{},retired{};
+    // Only a regular file's mapping uses a reservation. Keep speculative
+    // changes local to this transaction until its last barrier succeeds.
+    int reservation(U32 number,Reservation *&out) {
+        out=nullptr;
+        if (!number || (v.policy.flags&IFS_EXT2_NO_RESERVATION)) return ok;
+        if (!pending.inode) {
+            current=v.window(number);
+            if (current) pending=*current;
+            else {
+                void *mem=v.allocate(sizeof(Reservation));
+                if (!mem) return oom;
+                fresh=new(mem) Reservation{};
+                pending.inode=number;
+            }
+        }
+        if (pending.inode!=number) return invalid;
+        if (pending.goal) out=&pending;
+        return ok;
+    }
     // Used only while reconstructing ownership. A complete, non-overlapping
     // namespace must be proved before any corrected maps can be committed.
     bool rebuilding{};
@@ -98,6 +119,7 @@ public:
     }
     Mutation(const Mutation &)=delete;
     ~Mutation() {
+        v.release(fresh);
         while (list) {
             Page *p=list;
             list=p->next;
@@ -165,6 +187,15 @@ public:
         v.compat=u32(sb+92);
         v.roCompat=u32(sb+100);
         v.hint=hint;
+        if (current) *current=pending;
+        if (fresh) {
+            pending.next=v.windows;
+            *fresh=pending;
+            v.windows=fresh;
+            fresh=nullptr;
+        }
+        if (truncated) v.discardWindow(truncated);
+        if (retired) v.discardWindow(retired,true);
         if (orphan) {
             ++v.unlinked;
             for (Handle *f=v.handles;f;f=f->next)
@@ -246,8 +277,70 @@ struct Allocator {
         EXT_TRY(g.load(tx,(n-1)/v.ipg));
         return toggle(g,true,(n-1)%v.ipg,false,directory);
     }
-    int reserve(bool inode, U32 near, U32 &number, bool directory=false) {
+    int takeBlock(Group &g,U32 bitIndex,U32 &number) {
+        EXT_TRY(toggle(g,false,bitIndex,true));
+        number=g.base+bitIndex;
+        tx.hint=number+1;
+        return ok;
+    }
+    int prefer(Reservation &r,U32 near,U32 &number) {
+        // Allocate within the current window first. A bitmap recheck is
+        // essential because allocation without a reservation can use it.
+        if (r.cursor<r.end) {
+            Group g;
+            EXT_TRY(g.load(tx,v.groupOf(r.cursor)));
+            Page *map;
+            EXT_TRY(tx.page(g.map,map));
+            while (r.cursor<r.end) {
+                U32 k=r.cursor++-g.base;
+                if (bit(map->bytes(),k)) continue;
+                ++r.hits;
+                return takeBlock(g,k,number);
+            }
+        }
+        if (r.hits>(r.end-r.begin)/2)
+            r.goal=least(2*r.goal,IFS_EXT2_RESERVATION_MAX);
+        U32 start=r.end && r.end<v.blocks ? v.groupOf(r.end) : near;
+        U32 next=r.end ? r.end : tx.hint;
+        r.discard();
+        for (U32 i=0;i<v.groups;++i) {
+            Group g;
+            EXT_TRY(g.load(tx,(start+i)%v.groups));
+            if (!u16(g.d+12)) continue;
+            Page *map;
+            EXT_TRY(tx.page(g.map,map));
+            U32 initial=next-g.base<g.count ? next-g.base : 0;
+            for (U32 j=0;j<g.count;++j) {
+                U32 k=(initial+j)%g.count;
+                if (bit(map->bytes(),k)) continue;
+                U32 first=g.base+k,last=least(U64(first)+r.goal,U64(g.base)+g.count);
+                bool overlaps=false;
+                for (auto *other=v.windows;other;other=other->next) {
+                    if (other->inode==r.inode || !other->end) continue;
+                    if (other->begin<=first && first<other->end) {
+                        overlaps=true;
+                        break;
+                    }
+                    if (first<other->begin && other->begin<last) last=other->begin;
+                }
+                if (overlaps) continue;
+                r.begin=first; r.end=last; r.cursor=first+1; r.hits=1;
+                return takeBlock(g,k,number);
+            }
+        }
+        // A preference cannot strand the last free space.
+        return absent;
+    }
+    int reserve(bool inode, U32 near, U32 &number, bool directory=false,U32 owner=0) {
         if (!inode && !v.privilegedBlocks() && u32(tx.sb+12)<=u32(tx.sb+8)) return full;
+        if (owner) {
+            Reservation *r;
+            EXT_TRY(tx.reservation(owner,r));
+            if (r) {
+                int rc=prefer(*r,near,number);
+                if (rc!=absent) return rc;
+            }
+        }
         U32 start=near;
         if (!inode && tx.hint>=v.first && tx.hint<v.blocks &&
             v.groupOf(tx.hint)==near) start=v.groupOf(tx.hint);

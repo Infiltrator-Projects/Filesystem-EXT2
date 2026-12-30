@@ -25,12 +25,19 @@ inline IfsExt2LayoutOptions profile(U revision,U size,U inode,U sparse) {
     return l;
 }
 inline void geometry() {
+    {
+        Disk d(Image(24*MiB));auto opt=profile(1,8192,128,1);
+        opt.blocks_per_group=65536;d.options(opt);
+        NEED(mod->vol->format(&d.host,2,nullptr,0)==IFS_FS_INVALID);
+        NEED(!d.hits[Disk::Write] && !d.live);
+    }
     for(U log=0;log<=6;log++)for(U kind=0;kind<3;kind++) {
         U block=1024u<<log, rev=kind!=0;
         auto opt=profile(rev,block,kind==2?256:128,kind==2);
         Disk d(Image(24*MiB),block>=4096?4096:512);
         d.options(opt);d.format();auto &a=d.im; a.counts();
         NEED(a.bs()==block && a.at(SB+76)==rev && a.width()==opt.format.inode_bytes);
+        NEED(a.at(SB+32)==std::min(block*8,65528u));
         NEED(a.at(SB+28)==log && a.at(SB+36)==a.at(SB+32));
         NEED(a.at(SB+92)==(rev?8u:0u) && a.at(SB+96)==rev*2 && a.at(SB+100)==2*rev+(kind==2));
         NEED(a.half(a.inode(2)+26)==2 && a.find(".")==2 && a.find("..")==2);
@@ -70,7 +77,7 @@ inline void backups() {
             NEED(!std::memcmp(&a.b[backup],&a.b[a.gd(g/32*32)],KiB));
         }
         d.open();d.create("/live");d.write("/live",16000,"kept");d.close();
-        Bytes before=a.b;d.open();
+        d.open();Bytes before=a.b;
         d.inject=Disk::Barrier;d.failAt=d.hits[Disk::Barrier]+2;
         NEED(mod->vol->resize(d.v,24*MiB,0)==IFS_FS_IO_ERROR);
         d.inject=Disk::None;NEED(a.b==before);

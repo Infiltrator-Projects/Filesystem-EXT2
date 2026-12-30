@@ -101,7 +101,7 @@ class BlockMapper {
     U32 fan;
     int add(Byte *slot,Page *owner) {
         U32 n;
-        EXT_TRY(allocator.reserve(false,(node.number-1)/v.ipg,n));
+        EXT_TRY(allocator.reserve(false,(node.number-1)/v.ipg,n,false,node.type==file ? node.number : 0));
         Page *p;
         EXT_TRY(tx.page(n,p));
         memset(p->bytes(),0,v.bs);
@@ -234,6 +234,7 @@ public:
         if (bytes==node.size()) return ok;
         EXT_TRY(zeroTail(least(bytes,node.size())));
         if (bytes<node.size()) {
+            if (node.type==file) tx.truncated=node.number;
             U64 keep=ceilDiv(bytes,v.bs), span=1;
             for (U32 i=0;i<15;++i) {
                 if (i>=12) span*=fan;

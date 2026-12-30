@@ -19,6 +19,22 @@ struct Key {
         }
         return unsupported;
     }
+    int access(const Volume &v) const {
+        if (index==1 && (v.policy.flags&IFS_EXT2_NO_USER_XATTR)) return unsupported;
+        if ((index==2 || index==3) && (v.policy.flags&IFS_EXT2_NO_ACL)) return unsupported;
+        if (index==4 && v.policy.uid) return denied;
+        return ok;
+    }
+    const char *prefix() const {
+        switch (index) {
+        case 1: return "user.";
+        case 2: return "system.posix_acl_access";
+        case 3: return "system.posix_acl_default";
+        case 4: return "trusted.";
+        case 6: return "security.";
+        default: return nullptr;
+        }
+    }
     int compare(Key other) const {
         if (other.index!=index) return int(index)-int(other.index);
         if (other.name.len!=name.len) return int(name.len)-int(other.name.len);
@@ -256,6 +272,37 @@ public:
         references=page ? u32(page->bytes()+4) : 0;
         return ok;
     }
+    int list(char *names,U32 capacity,U32 *required) {
+        // Both inode-body and external records pass through the same bounds,
+        // duplicate and namespace checks. Unknown indexes have no Linux name.
+        U32 bytes=0;
+        auto visit=[&](Key key,Value) {
+            const char *prefix=key.prefix();
+            if (!prefix || key.access(v)!=ok) return ok;
+            if ((key.index!=2 && key.index!=3 && !key.name.len) ||
+                memchr(key.name.p,0,key.name.len)) return corrupt;
+            bytes+=strlen(prefix)+key.name.len+1;
+            return ok;
+        };
+        EXT_TRY(walk(visit));
+        *required=bytes;
+        if (!capacity || !bytes) return ok;
+        if (capacity<bytes) return full;
+        U32 pos=0;
+        EXT_TRY(walk([&](Key key,Value) {
+            const char *prefix=key.prefix();
+            if (!prefix || key.access(v)!=ok) return ok;
+            U32 length=strlen(prefix);
+            if (length+key.name.len+1>bytes-pos) return corrupt;
+            memcpy(names+pos,prefix,length);
+            pos+=length;
+            if (key.name.len) memcpy(names+pos,key.name.p,key.name.len);
+            pos+=key.name.len;
+            names[pos++]=0;
+            return ok;
+        }));
+        return pos==bytes ? ok : corrupt;
+    }
     int find(Key k,Value &value) {
         int result=absent;
         EXT_TRY(walk([&](Key x,Value y) {
@@ -338,7 +385,7 @@ public:
     }
     int changeMode(U32 mode) {
         Value value{};
-        int rc=find(accessKey,value);
+        int rc=v.policy.flags&IFS_EXT2_NO_ACL ? absent : find(accessKey,value);
         if (rc!=absent) {
             if (rc) return rc;
             Buffer<> copy(v,value.size);
@@ -356,7 +403,7 @@ public:
     int inherit(Inode &parent) {
         if (node.type==link) return ok;
         Value val{};
-        int rc=Attributes(tx,parent).find(defaultKey,val);
+        int rc=v.policy.flags&IFS_EXT2_NO_ACL ? absent : Attributes(tx,parent).find(defaultKey,val);
         if (rc==absent) {
             put16(node.raw,u16(node.raw)&~v.policy.umask);
             return ok;

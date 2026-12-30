@@ -130,8 +130,11 @@ static const IfsFsCoreOpsV2 core{{2,sizeof(core),IFS_FS_GROUP_CORE,0,IFS_FS_CORE
     probe,mount,unmount,stat,list,read,write,create,remove,rename,truncate};
 static const IfsFsHandlesV2 handles{{2,sizeof(handles),IFS_FS_GROUP_HANDLES,0,IFS_FS_HANDLE_ALL},
     openFile,closeFile,readFile,writeFile,resizeFile,syncFile,openDir,nextDir,closeDir};
-static const IfsFsMetadataOpsV2 meta{{2,sizeof(meta),IFS_FS_GROUP_METADATA,0,IFS_FS_META_ALL},
-    getMetadata,setMetadata,symlink,readlink,hardlink,getAttr,setAttr,getAcl,setAcl};
+static const IfsExt2NativeV2 meta{
+    {{2,sizeof(meta),IFS_FS_GROUP_METADATA,0,IFS_FS_META_ALL},
+     getMetadata,setMetadata,symlink,readlink,hardlink,getAttr,setAttr,getAcl,setAcl},
+    IFS_EXT2_NATIVE_TAG,IFS_EXT2_NATIVE_VERSION,
+    listAttr,getGeneration,setGeneration,getReservation,setReservation};
 static const IfsFsVolumeOpsV2 vol{{2,sizeof(vol),IFS_FS_GROUP_VOLUME,0,IFS_FS_VOLUME_ALL},
     query,label,setLabel,sync,resize,check,repair,scrub,discard,mkfs};
 static const IfsFsDefragOpsV2 defrag{{2,sizeof(defrag),IFS_FS_GROUP_DEFRAG,0,IFS_FS_DEFRAG_ALL},
@@ -145,7 +148,7 @@ static const IfsFsGroupHeaderV2 *group(U32 id,U32 low,U32 high) {
     switch (id) {
         case IFS_FS_GROUP_CORE: return &core.header;
         case IFS_FS_GROUP_HANDLES: return &handles.header;
-        case IFS_FS_GROUP_METADATA: return &meta.header;
+        case IFS_FS_GROUP_METADATA: return &meta.common.header;
         case IFS_FS_GROUP_VOLUME: return &vol.header;
         case IFS_FS_GROUP_DEFRAG: return &defrag.header;
         case IFS_FS_GROUP_ALLOCATION: return &ranges.header;

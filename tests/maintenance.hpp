@@ -74,7 +74,9 @@ inline void capacity(){
     m.uid=12;m.gid=333;e.open();e.write("/hello",2048,"c");e.scrub();e.close();
 }
 inline void placement(){
-    Disk d(specimen(1));d.open();d.create("/pieces");d.create("/filler");
+    // Explicitly disable locality windows so interleaving produces fragmentation.
+    IfsExt2MountOptions opts{};opts.flags=IFS_EXT2_NO_RESERVATION;
+    Disk d(specimen(1));d.options(opts);d.open();d.create("/pieces");d.create("/filler");
     for(U i=0;i<280;i++) {
         d.write("/pieces",2048*i,string(1024,char(1+i%94)));
         d.write("/filler",1024*i,"hold");
@@ -135,6 +137,9 @@ inline void transactional() {
             if(op!=2)seed.write("/target",0,string(4096,'T'));
             seed.close();
             Image original=std::move(seed.im);
+            // The writable mount itself updates the superblock. Compare failed
+            // operations against a separately mounted copy of the same disk.
+            Disk expected(original,sec);expected.open();expected.scrub();
             auto trial=[&](Disk::Event ev,U which,U snap){
                 Disk d(original,sec);d.open();d.scrub();
                 void *fp=nullptr;U reported=0;
@@ -147,17 +152,16 @@ inline void transactional() {
                 auto hits=d.hits;d.inject=Disk::None;d.snapshotAt=0;
                 if(fp)OK(mod->fd->close(d.v,fp));
                 if(which) {
-                    NEED(hits[ev]>=which && rc!=0 && reported==0 && original.b==d.im.b);failures++;
+                    NEED(hits[ev]>=which && rc!=0 && reported==0 && expected.im.b==d.im.b);failures++;
                 } else {
                     NEED(rc==0);if(op==2)NEED(reported==payload.size());
                     if(snap){
                         NEED(!d.snapshot.empty());Image at(0);at.b=std::move(d.snapshot);
-                        if(at.half(SB+58)==1) {
-                            NEED(at.b==original.b || at.b==d.im.b);
-                        } else {
-                            Disk crash(std::move(at),sec);crash.readonly();
-                            NEED(crash.attempt()!=0 && !crash.hits[Disk::Write]);
-                        }
+                        NEED(!(at.half(SB+58)&1));
+                        if(snap==hits[Disk::Barrier])NEED(at.b==d.im.b && at.half(SB+58)==0);
+                        else NEED(at.half(SB+58)==2);
+                        Disk crash(std::move(at),sec);crash.readonly();
+                        NEED(crash.attempt()!=0 && !crash.hits[Disk::Write]);
                         barriers++;
                     }
                 }
@@ -167,6 +171,7 @@ inline void transactional() {
             for(auto ev:{Disk::Read,Disk::Write,Disk::Memory,Disk::Barrier})
                 for(U i=1;i<=limits[ev];i++)trial(ev,i,0);
             for(U i=1;i<=limits[Disk::Barrier];i++)trial(Disk::None,0,i);
+            expected.close();
         }
         std::cout<<"INJECT sector="<<sec<<" errors="<<failures<<" durable-stops="<<barriers<<"\n";
     }

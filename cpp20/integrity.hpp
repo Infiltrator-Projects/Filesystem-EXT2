@@ -404,7 +404,9 @@ public:
                     primary->kind=Kind::summary;
                 }
             }
+            if (!v.mountedWrite) v.startMount(tx.sb);
             EXT_TRY(tx.commit());
+            v.mountedWrite=true;
         } else if (v.alternate) {
             // Backups intentionally do not track day-to-day counter changes.
             put32(v.super+12,blocks);
@@ -416,6 +418,7 @@ public:
 };
 inline int preflight(Volume &v) {
     EXT_TRY(v.writable());
+    if (!v.mountedWrite) return corrupt;
     return v.checked ? ok : Audit(v,false,false).run();
 }
 } // namespace ext2

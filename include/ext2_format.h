@@ -34,6 +34,9 @@ typedef struct {
 #define IFS_EXT2_RESTORE_PRIMARY 0x40u
 #define IFS_EXT2_NO_UID32       0x80u
 #define IFS_EXT2_SYSVGROUPS    0x100u
+#define IFS_EXT2_NO_RESERVATION 0x200u
+#define IFS_EXT2_NO_USER_XATTR  0x400u
+#define IFS_EXT2_NO_ACL         0x800u
 typedef struct {
     uint32_t flags;
     uint32_t uid, gid;

@@ -7,4 +7,4 @@ opts=(-std=c++20 -Iinclude -g -O1 -fno-omit-frame-pointer -fsanitize=address,und
 c++ "${opts[@]}" -fPIC -shared -fvisibility=hidden -fno-rtti -fno-exceptions cpp20/provider.cpp -o "$work/checked.so"
 c++ "${opts[@]}" -no-pie tests/suite.cpp -ldl -o "$work/run"
 export ASAN_OPTIONS=detect_leaks=1:quarantine_size_mb=64
-for group in layout objects recovery integration; do "$work/run" "$work/checked.so" "$group"; done
+for group in layout objects recovery integration lifecycle controls; do "$work/run" "$work/checked.so" "$group"; done

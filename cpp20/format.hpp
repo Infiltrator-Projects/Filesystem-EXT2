@@ -19,7 +19,7 @@ inline int layout(Geometry &g,U64 bytes,const IfsExt2FormatOptions &o,
                          o.large_files || o.extended_attributes))) return unsupported;
     if (extra.meta_bg>1 || extra.directory_index>1 ||
         (extra.blocks_per_group && (extra.blocks_per_group%8 ||
-         extra.blocks_per_group>least(8*o.block_bytes,65536))) ||
+         extra.blocks_per_group>least(8*o.block_bytes,maxGroupBlocks))) ||
         extra.reserved_gdt_blocks>o.block_bytes/4) return invalid;
     if ((!o.revision && (extra.meta_bg || extra.reserved_gdt_blocks || extra.directory_index)) ||
         (extra.reserved_gdt_blocks && (extra.meta_bg || !o.sparse_super))) return unsupported;
@@ -42,7 +42,7 @@ inline int layout(Geometry &g,U64 bytes,const IfsExt2FormatOptions &o,
     if (extra.reserved_blocks>g.blocks) return invalid;
     // Short final groups cannot hold a full inode table. Redistribute whole
     // bitmap bytes across groups instead of losing space at the partition end.
-    for (g.bpg=extra.blocks_per_group ? extra.blocks_per_group : least(8*g.bs,65536);g.bpg>g.tableBlocks+4;g.bpg-=8) {
+    for (g.bpg=extra.blocks_per_group ? extra.blocks_per_group : least(8*g.bs,maxGroupBlocks);g.bpg>g.tableBlocks+4;g.bpg-=8) {
         g.groups=ceilDiv(g.blocks-g.first,g.bpg);
         g.descriptors=ceilDiv(g.groups,g.bs/32);
         if (g.groups>UINT32_MAX/g.ipg || g.prefix(0)+g.tableBlocks+3>g.bpg)

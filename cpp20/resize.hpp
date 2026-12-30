@@ -129,6 +129,8 @@ public:
     Volume &prepare() {
         static_cast<Geometry &>(work)=next.blocks>v.blocks ? next : static_cast<Geometry &>(v);
         memcpy(work.super,v.super,1024);
+        work.mountState=v.mountState;
+        work.mountedWrite=v.mountedWrite;
         return work;
     }
     int run() {
@@ -164,6 +166,7 @@ public:
         ++v.epoch;
         v.checked=false;
         v.hint=0;
+        for (auto *r=v.windows;r;r=r->next) r->discard();
         return ok;
     }
 };

@@ -3,6 +3,7 @@
 #include <infiltratr/filesystem_module_v2.h>
 #include "bytes.hpp"
 #include "../include/ext2_format.h"
+#include "../include/ext2_native.h"
 
 namespace ext2 {
 using Byte = uint8_t;
@@ -79,6 +80,9 @@ constexpr U32 immutable=16, appendOnly=32, indexed=0x1000;
 constexpr U32 protectedFlags=immutable|appendOnly;
 constexpr U32 unknownLayout=0x200|0x800|0x80000|0x10000000;
 constexpr U32 maxLinks=32000;
+// lib/ext2fs/ext2_fs.h, EXT2_MAX_BLOCKS_PER_GROUP. The largest
+// byte-aligned group that fits a classic 16-bit free count.
+constexpr U32 maxGroupBlocks=(1u<<16)-8;
 struct Geometry {
     U32 bs{}, blocks{}, first{}, bpg{}, ipg{}, inodes{}, inodeBytes{}, firstInode{};
     U32 groups{}, tableBlocks{}, descriptors{}, reservedGdt{}, firstMeta{};
@@ -157,7 +161,7 @@ struct Geometry {
         if (U64(groups)*ipg!=inodes || firstMeta>descriptors ||
             tableBlocks+2+prefix(0)>bpg || (reservedGdt && (incompat&metaBg))) return corrupt;
         if (reservedGdt>bs/4 || ((compat&resizeInode) && (incompat&metaBg))) return corrupt;
-        if (writing && (bpg>65536 || ipg>65535)) return unsupported;
+        if (writing && (bpg>maxGroupBlocks || ipg>65535)) return unsupported;
         return ok;
     }
 };
@@ -170,11 +174,62 @@ struct Handle {
     bool isDir,unlinked;
 };
 
+// The lease serialises all access to these transient, inode-keyed windows.
+// [begin,end) is a locality preference. Only allocated blocks alter the map.
+struct Reservation {
+    Reservation *next{};
+    U32 inode{},goal{IFS_EXT2_RESERVATION_DEFAULT};
+    U32 begin{},end{},cursor{},hits{};
+    void discard() { begin=end=cursor=hits=0; }
+};
 struct Plan;
 struct Volume final : Device, Geometry {
     Byte super[1024]{};
     IfsExt2MountOptions policy{0,0,0,0022,0};
-    U32 alternate{};
+    U32 alternate{},mountState{},nextGeneration{};
+    bool mountedWrite{};
+    // Keep the complete original state, including a previous error. The
+    // mount count wraps at 16 bits. Write time and mount time are unsigned.
+    void superTime(Byte *s,U32 field) const {
+        if (host.realtime_ns)
+            put32(s+field,least(host.realtime_ns(host.context)/1000000000,UINT32_MAX));
+    }
+    void startMount(Byte *s) const {
+        if (!u16(s+54)) put16(s+54,20);
+        put16(s+52,u16(s+52)+1);
+        if (mountState&1) superTime(s,44);
+        put16(s+58,mountState&2u);
+        superTime(s,48);
+    }
+    int transition(bool opening) {
+        Byte next[1024];
+        memcpy(next,super,sizeof(next));
+        if (opening) startMount(next);
+        else {
+            put16(next+58,mountState);
+            superTime(next,48);
+        }
+        // Restore the entire old record on a short write or failed barrier.
+        // The sector helper preserves any boot bytes sharing the same sector.
+        int rc=write(1024,next,sizeof(next));
+        if (!rc) rc=flush();
+        if (rc) {
+            if (write(1024,super,sizeof(super)) || flush()) {
+                poisoned=true;
+                put16(next+58,2);
+                (void)write(1024,next,sizeof(next));
+                (void)flush();
+            }
+            return rc;
+        }
+        memcpy(super,next,sizeof(next));
+        mountedWrite=opening;
+        return ok;
+    }
+    U32 freshGeneration(U32 previous) {
+        while (!nextGeneration || nextGeneration==previous) ++nextGeneration;
+        return nextGeneration++;
+    }
     U32 descriptorBlock(U32 g) const {
         if (alternate) {
             U32 per=bs/32;
@@ -195,7 +250,7 @@ struct Volume final : Device, Geometry {
         if (bytes==sizeof(IfsExt2FormatOptions) || bytes==sizeof(IfsExt2LayoutOptions)) return ok;
         if (bytes!=sizeof(policy)) return invalid;
         memcpy(&policy,data,sizeof(policy));
-        if (policy.flags & ~511u || policy.umask & ~0777u ||
+        if (policy.flags & ~4095u || policy.umask & ~0777u ||
             ((policy.flags&IFS_EXT2_GRPID) && (policy.flags&IFS_EXT2_SYSVGROUPS)) ||
             ((policy.flags&IFS_EXT2_RESTORE_PRIMARY) && (!policy.superblock_1k || readonly())) ||
             ((policy.flags&IFS_EXT2_NOATIME) && (policy.flags&IFS_EXT2_STRICTATIME)))
@@ -220,6 +275,26 @@ struct Volume final : Device, Geometry {
     // compare complete attribute records before sharing anything.
     struct AttributeHint { U32 inode,block,generation; };
     AttributeHint hints[32]{};
+    Reservation *windows{};
+    Reservation *window(U32 ino) const {
+        for (auto *r=windows;r;r=r->next) if (r->inode==ino) return r;
+        return nullptr;
+    }
+    void discardWindow(U32 ino,bool remove=false) {
+        for (Reservation **p=&windows;*p;p=&(*p)->next) if ((*p)->inode==ino) {
+            auto *r=*p;
+            if (remove) { *p=r->next; release(r); }
+            else r->discard();
+            return;
+        }
+    }
+    ~Volume() {
+        while (windows) {
+            auto *r=windows;
+            windows=r->next;
+            release(r);
+        }
+    }
     Handle *handles{};
     Plan *plan{};
     U32 hint{}, epoch{}, unlinked{};

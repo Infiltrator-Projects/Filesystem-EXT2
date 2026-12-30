@@ -2,8 +2,8 @@
 #include "format.hpp"
 #include "objects.hpp"
 #include "maintenance.hpp"
-#include "exchange.hpp"
 #include "linux.hpp"
+#include "exchange.hpp"
 struct Case { const char *id,*group,*source,*purpose; void (*run)(); };
 static const Case suite[]={
     {"F01","layout","super.c","Hand-assembled media, six revision and block-size pairs",handmade},
@@ -31,6 +31,7 @@ static const Case suite[]={
     {"P03","integration","host policy","Cancellation and failed rollback",interrupted},
     {"P04","integration","host policy","Two sector sizes, GPT and 144 planned format sizes",partitions},
     {"S01","lifecycle","super.c","Writable mount count, mount time and clean state while live",lifecycle},
+    {"S05","lifecycle","super.c","Mount rollback, retry, overflow and pre-existing error states",mountTransitions},
     {"S02","controls","xattr.c","Enumerate extended attribute keys",enumeration},
     {"S03","controls","ioctl.c","Get and persist inode generation",generation},
     {"S04","controls","ioctl.c","Set, clamp and disable a reservation window",reservations},

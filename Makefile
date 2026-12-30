@@ -12,8 +12,7 @@ $(SUITE): tests/suite.cpp $(wildcard tests/*.hpp include/*.h include/infiltratr/
 	$(CXX) -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -Iinclude "$<" -ldl -o "$@"
 test: $(DRIVER) $(SUITE)
 	"$(SUITE)" "$(DRIVER)"
-check: $(DRIVER) $(SUITE)
-	@set -e; for group in layout objects recovery integration; do "$(SUITE)" "$(DRIVER)" "$$group"; done
+check: test
 handbook: $(DRIVER) $(SUITE)
 	python3 tests/handbook.py "$(SUITE)" "$(DRIVER)"
 early: $(DRIVER) $(SUITE)

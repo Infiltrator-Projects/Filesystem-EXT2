@@ -75,26 +75,40 @@ inline int probe(const Host *h,U32 *variant) {
 inline int initialise(Volume &v,IfsFsVolumeInfoV2 *info) {
     EXT_TRY(v.mountPolicy());
     EXT_TRY(v.load());
-    const U32 state=u16(v.super+58);
-    if (v.alternate) {
-        if (u32(v.super+232) || (state&~3u)) return corrupt;
-        EXT_TRY(Audit(v,!v.readonly(),false).run());
+    v.mountState=u16(v.super+58);
+    if ((v.mountState&~3u) || u32(v.super+232)) return corrupt;
+    if (!v.alternate && v.mountState!=1 && v.readonly()) return denied;
+    // Never do fallible root lookups after publishing a writable mount.
+    {
+        Mutation tx(v);
+        tx.rebuilding=v.alternate || v.mountState!=1;
+        Inode root;
+        EXT_TRY(root.load(tx,2));
+        if (root.type!=directory) return corrupt;
+    }
+    if (!v.readonly()) {
+        U32 seed=0;
+        if (ifs_fs_host_random_bytes_v2(&v.host,&seed,sizeof(seed))!=ok)
+            seed=v.now()^u32(v.super+104)^u16(v.super+52);
+        v.nextGeneration=seed;
+    }
+    if (v.alternate || v.mountState!=1) {
+        // Restoration and writable admission form one rollback unit.
+        EXT_TRY(Audit(v,!v.readonly(),false,v.policy.flags&IFS_EXT2_RECONNECT).run());
         if (!v.readonly()) {
             v.alternate=0;
             v.recovered=true;
         }
-    } else if (state!=1) {
-        if (v.readonly()) return denied;
-        // Linux clears VALID_FS during a writable mount. Interrupted writes
-        // may also leave ERROR_FS set. Only publish after a full ownership walk.
-        if ((state&~3u) || u32(v.super+232)) return corrupt;
-        EXT_TRY(Audit(v,true,false,v.policy.flags&IFS_EXT2_RECONNECT).run());
-        v.recovered=true;
+    } else if (!v.readonly()) {
+        // A damaged image still admits diagnosis and an explicit repair.
+        // Do not change even the superblock until ownership is established.
+        int rc=v.tiny() ? ok : Audit(v,false,false).run();
+        if (rc && rc!=corrupt) return rc;
+        if (!rc) {
+            if (v.cancelled()) return busy;
+            EXT_TRY(v.transition(true));
+        }
     }
-    Mutation tx(v);
-    Inode root;
-    EXT_TRY(root.load(tx,2));
-    if (root.type!=directory) return corrupt;
     return v.describe(info);
 }
 inline int mount(const Host *h,void **id,IfsFsVolumeInfoV2 *info) {
@@ -136,7 +150,10 @@ inline int unmount(void *id) {
     EXT_TRY(hold.enter(id));
     Volume *v=hold.slot->volume;
     if (v->handles || v->plan) return busy;
-    if (!v->poisoned) EXT_TRY(v->flush());
+    if (!v->poisoned && v->mountedWrite) {
+        EXT_TRY(v->flush());
+        EXT_TRY(v->transition(false));
+    }
     Device host(v->host);
     hold.forget();
     v->~Volume();
@@ -297,6 +314,7 @@ inline int closeObject(void *id,void *key,bool dir) {
                     EXT_TRY(tx.commit());
                 }
             }
+            if (h->flags&IFS_FS_OPEN_WRITE) v.discardWindow(h->number);
             *p=h->next;
             v.release(h);
             return ok;

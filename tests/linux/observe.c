@@ -9,12 +9,18 @@ static long call(long nr,long a,long b,long c,long d,long e){
 #define SAY(msg) call(1,1,(long)msg,sizeof(msg)-1,0,0)
 #define REQUIRE(test) do{if(!(test)){SAY("FAIL Linux " #test "\n");return 1;}}while(0)
 static long ctl(long f,long op,u32 *v){return call(16,f,op,(long)v,0,0);}
-static int controls(void){
+static int controls(int returned){
     const char *file="/mnt/linux-control";
-    long f=call(2,(long)file,66,0644,0,0);
+    long f=call(2,(long)file,returned?0:66,0644,0,0);
+    if(returned){
+        u32 gen=0;
+        REQUIRE(f>=0 && !ctl(f,0x80087601,&gen) && gen==0x2468ace0);
+        SAY("LINUX S03 returned generation=0x2468ace0\n");
+    }else{
     REQUIRE(f>=0 && call(1,f,(long)"x",1,0,0)==1);
     REQUIRE(!call(188,(long)file,(long)"user.first",(long)"a",1,0));
     REQUIRE(!call(188,(long)file,(long)"user.second",(long)"b",1,0));
+    }
     char list[128]={0};
     long n=call(194,(long)file,(long)list,sizeof list,0,0);
     REQUIRE(n==call(194,(long)file,0,0,0,0) && n>0 && n<=128);
@@ -31,6 +37,7 @@ static int controls(void){
         }
     }
     REQUIRE(found==3);SAY("LINUX S02 listed both xattrs\n");
+    if(returned){REQUIRE(!call(3,f,0,0,0,0));return 0;}
     u32 value=0;
     REQUIRE(!ctl(f,0x80086601,&value));
     const u32 initial=value;
@@ -77,6 +84,6 @@ static int sample(const char *dev,char phase){
     return 0;
 }
 __attribute__((used)) static long check(long *stack){
-    return *stack==3?sample((char*)stack[2],*(char*)stack[3]):controls();
+    return *stack==3?sample((char*)stack[2],*(char*)stack[3]):controls(*stack==2);
 }
 asm(".global _start\n_start:\nmov %rsp,%rdi\ncall check\nmov %rax,%rdi\nmov $60,%rax\nsyscall\n");

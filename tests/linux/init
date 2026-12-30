@@ -25,7 +25,10 @@ if $b grep -q round2 /proc/cmdline; then
             echo "LINUX counter repaired"
         fi
         /sbin/e2fsck -fn "$dev"
-        $b mount -t ext2 -o ro "$dev" /mnt
+        opts=ro
+        if [ "$x" = f ]; then opts=ro,user_xattr,acl; fi
+        $b mount -t ext2 -o "$opts" "$dev" /mnt
+        if [ "$x" = f ]; then /observe returned; fi
         test "$($b cat /mnt/receipt)" = return
         test "$($b cat /mnt/seed)" = driver
         test "$($b cat /mnt/from-hard)" = guest

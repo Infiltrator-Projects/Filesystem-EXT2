@@ -52,7 +52,12 @@ inline int exchange(int argc,char **argv){
         if(a.entry(2,"linux-control")){
             d.expectAttr("/linux-control","user.first","a");
             d.expectAttr("/linux-control","user.second","b");
-            NEED(a.at(a.inode(a.find("linux-control"))+100)==0x13579bdf);
+            NEED(listed(d,"/linux-control")==std::vector<string>({
+                "system.posix_acl_access","user.first","user.second"}));
+            U gen=0;auto op=nativeOperations();
+            OK(op->get_generation(d.v,"/linux-control",&gen));
+            NEED(gen==0x13579bdf && a.at(a.inode(a.find("linux-control"))+100)==gen);
+            OK(op->set_generation(d.v,"/linux-control",0x2468ace0));
             Bytes access{1,0,0,0,1,0,6,0,2,0,4,0,42,0,0,0,4,0,4,0,16,0,4,0,32,0,0,0};
             Bytes got(64);U returned=0;
             OK(mod->meta->get_acl(d.v,"/linux-control",got.data(),got.size(),&returned));
@@ -68,7 +73,9 @@ inline int exchange(int argc,char **argv){
         for(string k:{"0000","0649","1299"})NEED(a.find(k+string(119,'a')));
     }else if(mode=="inline"){
         d.expectAttr("/seed","user.inline","before");
+        NEED(listed(d,"/seed")==std::vector<string>({"user.inline"}));
         d.attr("/seed","user.second","after");
+        NEED(listed(d,"/seed")==std::vector<string>({"user.inline","user.second"}));
     }else NEED(mode=="plain");
     d.write("/seed",0,"driver");d.create("/receipt");d.write("/receipt",0,"return");
     if(mode=="index")NEED(!(a.at(a.inode(2)+32)&0x1000));

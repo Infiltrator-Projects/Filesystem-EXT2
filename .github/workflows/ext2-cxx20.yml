@@ -34,7 +34,7 @@ jobs:
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
           cmake --build build --parallel 2
-          ctest --test-dir build -R '^ext2-(interchange|layout|objects|integration|recovery)$' --no-tests=error --output-on-failure -V
+          ctest --test-dir build --no-tests=error --output-on-failure -V
           command -v e2fsck
           bash tests/linux/early.sh build/ext2-spec build/EXT2.so
           python3 tests/handbook.py build/ext2-spec build/EXT2.so
@@ -54,10 +54,12 @@ jobs:
           bash standalone/check-package.sh dist/*.deb --profile portable
           offline bash dist/*.run --source "$PWD" --build-only --output "$RUNNER_TEMP/native"
           bash standalone/check-package.sh "$RUNNER_TEMP"/native/*.deb --profile aggressive
+          make build/ext2-spec
           for file in dist/*.deb "$RUNNER_TEMP"/native/*.deb; do
             dpkg-deb -x "$file" "$RUNNER_TEMP/stage"
             cmp docs/EXT2.pdf "$RUNNER_TEMP/stage/System/Resources/Documentation/Filesystem-EXT2.pdf"
             bash standalone/audit-elf.sh "$RUNNER_TEMP/stage/System/Filesystems/EXT2.so"
+            offline build/ext2-spec "$RUNNER_TEMP/stage/System/Filesystems/EXT2.so"
           done
   sanitizers:
     runs-on: ubuntu-24.04
