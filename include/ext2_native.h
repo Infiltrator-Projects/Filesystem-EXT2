@@ -39,6 +39,10 @@ typedef struct {
     int (*get_reservation)(void *volume, const char *path, uint32_t *blocks);
     int (*set_reservation)(void *volume, const char *path, uint32_t blocks);
     int (*statfs)(void *volume, IfsExt2Statfs *out);
+    /* Linux GETFLAGS exposes the user-visible mask. SETFLAGS type-filters
+     * and preserves all structural bits, regardless of the input mask. */
+    int (*get_flags)(void *volume, const char *path, uint32_t *flags);
+    int (*set_flags)(void *volume, const char *path, uint32_t flags);
 } IfsExt2NativeV2;
 
 static inline const IfsExt2NativeV2 *ifs_ext2_native_v2(const IfsFsModuleApiV2 *api)
@@ -54,7 +58,8 @@ static inline const IfsExt2NativeV2 *ifs_ext2_native_v2(const IfsFsModuleApiV2 *
     native=(const IfsExt2NativeV2 *)(const void *)g;
     if (native->tag!=IFS_EXT2_NATIVE_TAG || native->version!=IFS_EXT2_NATIVE_VERSION ||
         !native->list_xattr || !native->get_generation || !native->set_generation ||
-        !native->get_reservation || !native->set_reservation || !native->statfs) return NULL;
+        !native->get_reservation || !native->set_reservation || !native->statfs ||
+        !native->get_flags || !native->set_flags) return NULL;
     return native;
 }
 #ifdef __cplusplus

@@ -258,3 +258,24 @@ inline void lastBlocks(){
     OK(mod->fs->remove(d.v,"/y"));d.write("/x",1024,"y");
     d.remount();d.expect("/x",1024,"y");d.scrub();d.close();
 }
+
+inline void nativeFlags(){
+    Disk d(specimen(1));auto op=nativeOperations();U flags=0;
+    L p=d.im.inode(11);
+    // A private high bit, a non-modifiable visible bit and NODUMP.
+    d.im.put(p+32,0x80000440);d.open();d.now+=17;
+    OK(op->get_flags(d.v,"/hello",&flags));NEED(flags==0x440);
+    OK(op->set_flags(d.v,"/hello",0x30080));
+    NEED(d.im.at(p+32)==0x80000480 && d.im.at(p+12)==d.now && d.im.at(p+16)==1600000000);
+    d.create("/f",6);OK(op->set_flags(d.v,"/f",0x380c8));
+    OK(op->get_flags(d.v,"/f",&flags));NEED(flags==0xc0);d.close();
+    IfsExt2MountOptions opts{};opts.uid=42;d.options(opts);d.open();
+    NEED(op->set_flags(d.v,"/hello",0)==IFS_FS_ACCESS);
+    d.create("/mine");OK(op->set_flags(d.v,"/mine",0x40));
+    NEED(op->set_flags(d.v,"/mine",0x10)==IFS_FS_ACCESS);
+    auto m=d.metadata("/mine");m.mask=IFS_FS_METADATA_ATTRIBUTES;m.attributes=0x20;
+    NEED(mod->meta->set(d.v,"/mine",&m)==IFS_FS_ACCESS);
+    OK(op->get_flags(d.v,"/mine",&flags));NEED(flags==0x40);
+    d.close();opts.uid=0;d.readonly();d.open();
+    NEED(op->set_flags(d.v,"/mine",0)==IFS_FS_ACCESS);d.close();
+}

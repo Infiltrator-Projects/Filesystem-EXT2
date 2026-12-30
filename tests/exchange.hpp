@@ -62,6 +62,8 @@ inline int exchange(int argc,char **argv){
             OK(op->get_generation(d.v,"/linux-control",&gen));
             NEED(gen==0x13579bdf && a.at(a.inode(a.find("linux-control"))+100)==gen);
             OK(op->set_generation(d.v,"/linux-control",0x2468ace0));
+            U flags=0;OK(op->get_flags(d.v,"/linux-control",&flags));
+            OK(op->set_flags(d.v,"/linux-control",flags|0xc0));
             Bytes access{1,0,0,0,1,0,6,0,2,0,4,0,42,0,0,0,4,0,4,0,16,0,4,0,32,0,0,0};
             Bytes got(64);U returned=0;
             OK(mod->meta->get_acl(d.v,"/linux-control",got.data(),got.size(),&returned));

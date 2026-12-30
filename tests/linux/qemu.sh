@@ -65,6 +65,7 @@ done
 # A wrong global free-block total is repairable without choosing an owner.
 printf '\0\0\0\0' | dd of=e bs=1 seek=1036 conv=notrunc status=none
 boot round2 RETURNED
+grep -q '^LINUX M03 returned NODUMP and NOATIME' round2.log
 grep -q '^LINUX S03 returned generation=0x2468ace0' round2.log
 grep -q '^LINUX S02 listed both xattrs' round2.log
 grep -q '^LINUX counter repaired' round2.log

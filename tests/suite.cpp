@@ -34,6 +34,7 @@ static const Case suite[]={
     {"S02","controls","xattr.c","Enumerate extended attribute keys",enumeration},
     {"S03","controls","ioctl.c","Get and persist inode generation",generation},
     {"S04","controls","ioctl.c","Set, clamp and disable a reservation window",reservations},
+    {"M06","controls","ioctl.c","Linux flag masks, ownership, change time and inode protection",nativeFlags},
     {"S05","lifecycle","super.c","Mount rollback, retry, overflow and pre-existing error states",mountTransitions},
     {"S06","controls","super.c","Native statfs, minixdf, bsddf, resuid and resgid",accounting},
     {"A02","objects","ialloc.c","Orlov, topdir, oldalloc and non-directory group probing",groupSelection},

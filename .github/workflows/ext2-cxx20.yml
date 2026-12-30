@@ -50,6 +50,11 @@ jobs:
         run: |
           make reference
           offline(){ sudo unshare -n -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups "$@"; }
+          isolated="$RUNNER_TEMP/freestanding"
+          mkdir -p "$isolated"
+          cut -c67- docs/PROVIDER.sha256 | xargs cp --parents -t "$isolated"
+          cp --parents standalone/{build,audit-elf}.sh "$isolated"
+          offline bash "$isolated/standalone/build.sh"
           offline bash standalone/release.sh release
           bash standalone/check-package.sh dist/*.deb --profile portable
           offline bash dist/*.run --source "$PWD" --build-only --output "$RUNNER_TEMP/native"
@@ -57,6 +62,9 @@ jobs:
           make build/ext2-spec
           for file in dist/*.deb "$RUNNER_TEMP"/native/*.deb; do
             dpkg-deb -x "$file" "$RUNNER_TEMP/stage"
+            if [[ $file == dist/* ]]; then
+              cmp "$isolated/build/EXT2.so" "$RUNNER_TEMP/stage/System/Filesystems/EXT2.so"
+            fi
             cmp docs/EXT2.pdf "$RUNNER_TEMP/stage/System/Resources/Documentation/Filesystem-EXT2.pdf"
             bash standalone/audit-elf.sh "$RUNNER_TEMP/stage/System/Filesystems/EXT2.so"
             offline build/ext2-spec "$RUNNER_TEMP/stage/System/Filesystems/EXT2.so"

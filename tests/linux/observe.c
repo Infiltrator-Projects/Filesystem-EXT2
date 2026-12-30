@@ -16,6 +16,9 @@ static int controls(int returned){
         u32 gen=0;
         REQUIRE(f>=0 && !ctl(f,0x80087601,&gen) && gen==0x2468ace0);
         SAY("LINUX S03 returned generation=0x2468ace0\n");
+        u32 flags=0;
+        REQUIRE(!ctl(f,0x80086601,&flags) && (flags&0xc0)==0xc0);
+        SAY("LINUX M03 returned NODUMP and NOATIME\n");
     }else{
         REQUIRE(f>=0 && call(1,f,(long)"x",1,0,0)==1);
         REQUIRE(!call(188,(long)file,(long)"user.first",(long)"a",1,0));

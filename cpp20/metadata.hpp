@@ -2,6 +2,33 @@
 #pragma once
 #include "session.hpp"
 namespace ext2 {
+inline bool isOwner(const Volume &v,const Inode &n) {
+    return !v.policy.uid || v.policy.uid==v.readId(n.raw+2,n.raw+120);
+}
+constexpr U32 visibleFlags=0x0003dfff;
+inline int changeFlags(Volume &v,Inode &n,U32 proposed) {
+    if (!isOwner(v,n)) return denied;
+    U32 value=maskFlags(n.type,proposed)&userFlags;
+    if (v.policy.uid && ((value^n.flags())&protectedFlags)) return denied;
+    put32(n.raw+32,(n.flags()&~userFlags)|value);
+    n.touch(v,false);
+    return ok;
+}
+inline int getFlags(void *id,const char *path,U32 *out) {
+    if (!out) return invalid;
+    *out=0;
+    return lookup(id,path,[&](Mutation &,Inode &n,Name){
+        *out=n.flags()&visibleFlags;
+        return ok;
+    });
+}
+inline int setFlags(void *id,const char *path,U32 value) {
+    return mutate(id,[&](Mutation &tx){
+        Inode n;
+        EXT_TRY(resolve(tx,path,n));
+        return changeFlags(tx.v,n,value);
+    });
+}
 constexpr U32 fields=IFS_FS_METADATA_ALL&~IFS_FS_METADATA_CREATED;
 constexpr int64_t second=1000000000;
 inline int64_t timestamp(const Byte *p) { return second*int32_t(u32(p)); }
@@ -26,13 +53,14 @@ inline int setMetadata(void *id,const char *path,const IfsFsMetadataV2 *in) {
         if (mask&IFS_FS_METADATA_ATTRIBUTES) {
             // Structural flags (e.g. an HTree) belong to the filesystem.
             if (in->attributes & ~(userFlags|n.flags())) return unsupported;
-            U32 value=maskFlags(n.type,in->attributes & userFlags);
-            put32(p+32,(n.flags() & ~userFlags)|value);
+            EXT_TRY(changeFlags(tx.v,n,in->attributes));
         }
         if (mask&IFS_FS_METADATA_MODE) EXT_TRY(Attributes(tx,n).changeMode(in->mode));
         if (mask&IFS_FS_METADATA_OWNER) tx.v.writeId(p+2,p+120,in->owner);
         if (mask&IFS_FS_METADATA_GROUP) tx.v.writeId(p+24,p+122,in->group);
-        n.dirty();
+        if (mask&(IFS_FS_METADATA_MODE|IFS_FS_METADATA_OWNER|IFS_FS_METADATA_GROUP))
+            n.touch(tx.v,false);
+        else n.dirty();
         auto time=[&](U32 offset,int64_t ns) {
             // Native EXT2 stores signed seconds. Round down before the epoch.
             int64_t seconds=ns/second-(ns%second<0);
@@ -134,9 +162,6 @@ inline int listAttr(void *id,const char *path,char *names,U32 capacity,U32 *requ
     return lookup(id,path,[&](Mutation &tx,Inode &n,Name){
         return Attributes(tx,n).list(names,capacity,required);
     });
-}
-inline bool isOwner(const Volume &v,const Inode &n) {
-    return !v.policy.uid || v.policy.uid==v.readId(n.raw+2,n.raw+120);
 }
 inline int getGeneration(void *id,const char *path,U32 *out) {
     if (!out) return invalid;

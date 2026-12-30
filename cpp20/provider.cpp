@@ -157,7 +157,7 @@ static const IfsExt2NativeV2 meta{
     {{2,sizeof(meta),IFS_FS_GROUP_METADATA,0,IFS_FS_META_ALL},
      getMetadata,setMetadata,symlink,readlink,hardlink,getAttr,setAttr,getAcl,setAcl},
     IFS_EXT2_NATIVE_TAG,IFS_EXT2_NATIVE_VERSION,
-    listAttr,getGeneration,setGeneration,getReservation,setReservation,statfs};
+    listAttr,getGeneration,setGeneration,getReservation,setReservation,statfs,getFlags,setFlags};
 static const IfsFsVolumeOpsV2 vol{{2,sizeof(vol),IFS_FS_GROUP_VOLUME,0,IFS_FS_VOLUME_ALL},
     query,label,setLabel,sync,resize,check,repair,scrub,discard,mkfs};
 static const IfsFsDefragOpsV2 defrag{{2,sizeof(defrag),IFS_FS_GROUP_DEFRAG,0,IFS_FS_DEFRAG_ALL},

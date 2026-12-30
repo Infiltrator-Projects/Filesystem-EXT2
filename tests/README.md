@@ -11,14 +11,14 @@ Run from the repository root. Every command below runs independently after check
 | `make reference` | Verify the 76 archived files and the provider and release manifests | sha256sum |
 | `make handbook` | Validate the printed specimen, file size ceilings, 18 directory hash pairs and identical PDFs | Python 3, C compiler, archived sources |
 | `make early` | E01 builds an 8 MiB image from the Linux 0.99.7 header, modifies it, checks the pre-0.2b boundary | GCC i386 object generation, objcopy, optionally e2fsck |
-| `make test` | All 28 registered cases including Linux lifecycle and control requirements | C++20 hosted compiler, system dynamic loader |
-| `make check` | 24 registered layout, object, recovery and project integration cases only | Same runner as the strict suite |
+| `make test` | All 33 registered cases including Linux lifecycle and control requirements | C++20 hosted compiler, system dynamic loader |
+| `make check` | Alias for the complete `make test` run | Same runner as the strict suite |
 | `make exchange` | Six hand-built images, 21 driver geometries, 12 native geometries, bad blocks, boot inode and three HTree hashes | e2fsprogs and standard Linux shell utilities |
 | `make wide-defaults` | Independent checker on twelve 8 to 64 KiB default layouts | e2fsprogs |
 | `make linux` | Two native kernel boots, both media origins, ten devices and a deliberate repair | QEMU x86, cpio, gzip, gcc, dpkg-deb, e2fsprogs, pinned guest packages |
 | `bash tests/integration/sanitized.sh` | Hosted address, leak and undefined behaviour instrumentation | C++ compiler with sanitizer runtimes |
 
-CMake with BUILD_TESTING enabled registers the six runner groups, plus both independent exchanges if e2fsck is on PATH. The [hosted workflow](../.github/workflows/ext2-cxx20.yml) also executes the i386 layout check, guest, BOOT consumer, UEFI handoff, separate package builds and instrumented tests. The independent jobs run even when strict parity fails. The workflow grants read-only repository access and makes no releases.
+CMake with BUILD_TESTING enabled registers the six runner groups, plus both independent exchanges if e2fsck is on PATH. The [hosted workflow](../.github/workflows/ext2-cxx20.yml) also executes the i386 layout check, guest, BOOT consumer, UEFI handoff, separate offline package builds, the full runner on both packaged modules and instrumented tests. The independent jobs run even when strict parity fails. The workflow grants read-only repository access and makes no releases.
 
 ### Select a case or a different module
 
@@ -32,19 +32,23 @@ build/ext2-spec build/EXT2.so controls
 
 The runner loads an explicitly supplied module path. The list is tab-separated and records identifier, group, source and intent. A module built elsewhere can be tested by substituting its path. Exit code 0 means every selected case passed, 1 means a behavioural mismatch, 2 means the harness or selection failed and 3 means at least one unbound operation with no other failure. A failed make recipe has Make's own exit status. CI treats any nonzero status as failure. There are no expected-failure inversions.
 
-### Interpreting the current failures
+### Regression matrix
 
-| Case | Real Linux observation | 1.0.34 observation |
+Use the [original result](https://github.com/Infiltrator-Projects/Filesystem-EXT2/actions/runs/52709856806) and [first fixed result](https://github.com/Infiltrator-Projects/Filesystem-EXT2/actions/runs/52721178954) as dated comparisons. The [placement and accounting run](https://github.com/Infiltrator-Projects/Filesystem-EXT2/actions/runs/52722060918) adds A02, A03 and S06. Select the run for the exact commit under review for current evidence.
+
+| Case | Baseline 1.0.34 | Acceptance condition |
 | --- | --- | --- |
-| S01 | Clean input changes to dirty during writable mount. Count rises and mount time changes | Both revisions retain count 5, the old time and a valid bit of 1 |
-| S02 | listxattr discovers user.first and user.second | Only keyed access is exposed |
-| S03 | A changed generation survives close and is stored at inode +100 | No generation getter and setter |
-| S04 | Window goals 32, 8192 and 0 read back as 32, 1027 and 0 | No per-file window controls |
-| Wide defaults | e2fsck accepts the explicit G = 8192 profiles | All twelve default G = 65536 images rejected by e2fsck 1.47.0 |
+| S01 | Both revisions retained count 5, old time and a valid bit of 1 | Count 6, fresh time and states 1, 0, 0, 1 around mount, write and close |
+| S02 | Only keyed access | Discover full names in inode and external records, filter by namespace and preserve short buffers |
+| S03 | No generation control | Guest writes 0x13579bdf, provider reads and changes it, guest reads back 0x2468ace0 |
+| S04 | No reservation control | Goals 32, 8192, 0 yield 32, 1027, 0. Interleaved files keep disjoint contiguous runs |
+| Wide defaults | All twelve G = 65536 images rejected | e2fsck accepts all twelve G = 65528 images and the separate G = 8192 profiles |
 
-E01 is a compiler and image test. Only Linux 2.6.32-5-amd64 boots in the historical virtual machine. The wide-block checks use independent utilities and lie outside the guest's 4 KiB page limit. These are different kinds of evidence.
+M06 checks GETFLAGS and SETFLAGS masks, owner checks, protected flags, change time and read-only mounts. S05 checks mount-count wrap, previous error bits, failed writes and flushes, exact restoration and retry. S06 checks the Linux block and inode counters, reserve subtraction, mount-only UID and GID overrides and both reporting policies. A02 checks group choice, directory debt and exhaustion. A03 leaves nine free blocks and proves one writer can consume unused space inside another writer's window.
 
-S02 to S04 exercise related available operations before reporting an unbound action. The Linux probe issues the real system calls, changes and restores inode flags and checks a named-user ACL through both Linux and the module. The small NativeActions record in [linux.hpp](linux.hpp) is a test adapter with no invented ABI. When a real binding exists, supply it here. The executable postconditions then require exact names, persistence and clamping. Do not use direct image edits to impersonate application-visible controls.
+The [native operations](../include/ext2_native.h) are accessed through the same module export as other clients. Missing callbacks produce UNBOUND and a nonzero exit. The guest invokes real system calls. It checks inode flags, a named-user ACL, both allocation and reporting policies, and returned attributes, generation and flags. Raw sectors provide an independent check on the application-visible result.
+
+E01 compiles a 1993 image using i386 structures. Only Linux 2.6.32-5-amd64 boots in the historical virtual machine. The wide-block checks use independent utilities and lie outside the guest's 4 KiB page limit.
 
 ## How the cases obtain their answers
 

@@ -175,7 +175,7 @@ Check revision and negotiated features, block and fragment sizes, section bounds
 
 ## 06 Group geometry and descriptor records
 
-There are N groups, numbered 0 through N - 1. A block belongs to group floor((block - F) / G). Full-sized block and inode maps each occupy exactly one filesystem block. Thus G and J are positive and at most 8B. Classic free counts must also fit 16 bits. Tools generally choose multiples of eight and complete inode table blocks. Round the inode table length up for bounds checking. Require a coherent count of N times J inodes.
+There are N groups, numbered 0 through N - 1. A block belongs to group floor((block - F) / G). Full-sized block and inode maps each occupy exactly one filesystem block. Thus G and J are positive and at most 8B. Classic free counts must also fit 16 bits. The e2fsprogs 1.41.12 limits are G <= min(8B, 65528) and J <= min(8B, 65536 - B/W). Choose whole bitmap bytes and complete inode table blocks. An 8 KiB bitmap can hold 65536 bits, yet the largest byte-aligned group under this rule has 65528 blocks. Round the inode table length up for bounds checking. Require a coherent count of N times J inodes.
 
 ```text
 first(g)   = F + g*G
@@ -1219,7 +1219,7 @@ make check
 make test
 ```
 
-The strict suite runs every registered case and returns failure for a mismatch or missing operation. The check target runs the layout, object, recovery and host integration groups. It is a subset. The early test uses GCC's i386 object mode and objcopy, with no 32-bit runtime needed. The source archive can be verified separately with `sha256sum -c reference/SOURCES.sha256`.
+The check and test targets both run all 33 registered cases. A mismatch or missing operation makes either command fail. Run one target for routine verification. The early test uses GCC's i386 object mode and objcopy, with no 32-bit runtime needed. The source archive can be verified separately with `sha256sum -c reference/SOURCES.sha256`.
 
 ### Independent media
 
@@ -1239,7 +1239,7 @@ The image hand parameters are revision and block-size exponent. The image comman
 
 `make linux` uses an x86-64 QEMU software-emulation guest, cpio, gzip, GCC, dpkg-deb, e2fsprogs and the ten historical Debian packages listed with SHA-256 in [squeeze.lock](../tests/linux/squeeze.lock). With an existing local package cache run `SQUEEZE_CACHE=/absolute/cache make linux`. Use the archive basenames from column two. Without a cache this optional test downloads the pinned packages. The source reference is readable entirely offline. It does not include a virtual machine or those binary packages.
 
-The guest boots its own EXT2 module, creates five volumes and modifies five made by the provider. The provider reads and updates all ten. The second boot checks the returned images, including a deliberate free-count error on one disposable disk. No physical disks or guest network are involved.
+The guest boots its own EXT2 module, creates five volumes and modifies five made by the provider. The provider reads and updates all ten. The guest checks Orlov, oldalloc and both statfs policies. The second boot verifies the changed generation on disk f and repairs a deliberate free-count error on disk e. No physical disks or guest network are involved.
 
 ## 42 Tests and evidence boundaries
 
@@ -1255,18 +1255,19 @@ Each suite case has a stable identifier and a primary source. The initial letter
 | N02, N03 | Short and long links, devices, FIFO and socket |
 | N04 | Open lifetime through unlink and same-name recreation |
 | M01, M02 | Ownership, inheritance, time range and access-time policy |
-| M03 | Flag inheritance and protected operations |
+| M03, M06 | Flag inheritance, visible mask, ctime and protected operations |
 | M04, M05 | Attribute sharing, ACL inheritance, masks and mode equivalence |
 | R01 to R03 | Repairs, ambiguity refusal, secondary superblock restoration |
-| A01 | Resource exhaustion, reserved user and group |
-| S01 | Writable mount and unmount superblock history |
+| A01 to A03 | Reserved space, Orlov, oldalloc, TOPDIR, debt and fallback |
+| S01, S05 | Writable mount history, count wrap and rollback |
 | S02 | Discover attribute names without knowing them beforehand |
 | S03, S04 | Generation controls and reservation goal changes |
+| S06 | statfs, bsddf, minixdf and mount-only reserve overrides |
 | P01 to P04 | Host relocation, trim, faults, cancellation, sector sizes and GPT |
 
 ### Distinguishing claims
 
-An observed byte mismatch is a failed test. An operation for which no real transport is bound is reported as UNBOUND. The native guest executes the system calls independently. In the module suite the test-side actions in linux.hpp describe the required postconditions once the interface can reach them. An unbound operation is never a successful result.
+A byte mismatch fails the test. The guest executes real system calls. The module runner uses the published C interface and checks its output against the disk. A provider without the required binding receives UNBOUND and a nonzero exit status.
 
 The P cases are host engineering requirements. They do not turn partition planning, trim, cancellation or relocation into mandatory original Linux EXT2 features. Likewise explicit revision promotion, refusal to guess ownership, and rollback after a host error are project policies. Use the Linux sources for the original behaviours and the independent checker for disk structure.
 
@@ -1274,21 +1275,34 @@ The suite intentionally does not certify concurrency across all schedulers, comp
 
 ## 43 Reading a qualification result
 
-The following observations describe the 1.0.34 C++20 driver examined during this reference rewrite. They do not redefine Linux. A different build must be measured again. The [test guide](../tests/README.md) explains which jobs to run and how to interpret them.
+### Discovering the controls
 
-### Native discrepancies
+Load the single Common V2 export, obtain the API pointer and include [ext2_native.h](../include/ext2_native.h). The helper checks the format, group length, ordinary callbacks, EXT2 tag and extension version before returning the longer metadata record. A null result means this module lacks the extension. A standard consumer uses the original prefix unchanged.
 
-The guest advances the writable mount count, records the new mount time and exhibits valid-bit values 1, 0, 0, 1 before mount, after mount, after a write and on clean close. In the module specimen a count of 5 and timestamp 1600000000 remained unchanged. Both original and dynamic media stayed marked valid over the ordinary writable steps. Chapter 25 and S01 record this distinction.
+```c
+const IfsExt2NativeV2 *ops = ifs_ext2_native_v2(api);
+if (!ops) return IFS_FS_UNSUPPORTED;
+uint32_t need = 0;
+int rc = ops->list_xattr(volume, path, NULL, 0, &need);
+```
 
-The reference guest lists both created attribute names, persists a generation of 0x13579bdf and reads reservation goals of 32, 1027 and 0. The current provider interface has a keyed attribute getter and setter but no corresponding discovery, generation and reservation operations. Inspecting a raw inode or a known key cannot demonstrate that an application can issue those calls.
+On success allocate need bytes, call again and split at each NUL, including the final one. NO_SPACE leaves the short buffer intact and returns the new requirement. Retry sizing if another call changed the inode. Unknown indexes have no public name. The user and ACL namespaces follow mount policy. Trusted names require administrative visibility. Security labels remain opaque.
 
-### Wide-block compatibility
+### State, units and lifetime
 
-The independent wide-image matrix runs the same three revision and inode profiles at each of 8, 16, 32 and 64 KiB. With G explicitly set to 8192, the tested images were accepted by e2fsck 1.47.0. With the provider's default G of 65536 the tool rejected all twelve generated images at superblock admission. This is a tool-interchange result outside the 4 KiB-page guest's mount range. Keep both profiles and report both outcomes.
+| Operation | Value and independent check |
+| --- | --- |
+| Writable mount | A clean disk shows valid bits 1, 0, 0, 1 around mount, sync and close. Count 5 becomes 6. |
+| get_flags, set_flags | Apply the chapter 22 masks. Keep structural flags. Only the administrative identity can change immutable and append protection. |
+| get_generation, set_generation | Inode +100, unsigned 32 bits. Linux writes 0x13579bdf. On the return trip Linux reads 0x2468ace0. |
+| get_reservation, set_reservation | In-memory goal in blocks. Requests 32, 8192, 0 read as 32, 1027, 0. Remount loses the goal. |
+| statfs | Block and inode counts as in chapter 27. Common V2 volume sizes stay in bytes. |
 
-### Reading the fault counts
+All option names below use the IFS_EXT2_ prefix. In [ext2_format.h](../include/ext2_format.h), pass IfsExt2MountOptions for ordinary policy. OLDALLOC selects the older directory policy. MINIX_DF selects raw block totals. DISK_DEFAULTS reads the ACL and user-xattr defaults from the dynamic superblock. Use IfsExt2LinuxMountOptions with RESUID or RESGID for individual session overrides. Supply the complete record size. No mount option changes the on-disk reserved identities.
 
-For rename over an existing file, deletion and a 128 KiB handle write, first count every host read, write, allocation and barrier. Repeat the operation from the same baseline once per event, injecting a failure at that event. A failed write changes half of its requested bytes before it reports failure. Compare all bytes, return status, progress and outstanding allocations. Repeat with snapshots at successful flush boundaries. The event count can vary by build. A passing run is evidence for the observed paths, not proof against every power-loss sequence.
+### Independent checks
+
+For 8, 16, 32 and 64 KiB blocks, run all three profiles with G = 8192 and again at the default. The earlier G = 65536 failed all twelve default checks. G = 65528 passes all twelve. These cases exceed the guest page size. During fault tests compare against a separately mounted copy. A failed operation must restore that live image, including its dirty state. Snapshots at flush boundaries probe only the observed persistence points.
 
 ## 44 Reference register and terminology
 

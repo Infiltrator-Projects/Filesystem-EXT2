@@ -15,12 +15,12 @@
 
 ## 1. Purpose and format scope
 
-Filesystem-EXT2 implements the second extended filesystem for InfiltratorOS. The driver on this branch is still 1.0.34. The new reference and tests distinguish the early Linux 0.99.7 layout, original revision 0, dynamic revision 1 and native Linux 2.6.32 behaviour.
+Filesystem-EXT2 implements the second extended filesystem for InfiltratorOS. This branch extends 1.0.34. The reference and tests distinguish the early Linux 0.99.7 layout, original revision 0, dynamic revision 1 and native Linux 2.6.32 behaviour.
 
 - **[Linux EXT2 implementation handbook](docs/EXT2-TECHNICAL-REFERENCE.md)** covers 45 chapters, from the block maps and inode fields to allocation, recovery, resizing and verification. [Open the illustrated PDF](docs/EXT2.pdf).
 - **[Build an 8 MiB volume from first principles](docs/EXT2-TECHNICAL-REFERENCE.md#31-a-volume-in-22-blocks)** and check it against the [independent image constructor](tests/image.hpp).
 - **[Offline original sources](reference/README.md)** preserve the Linux drivers and selected e2fsprogs routines with their licences and exact provenance.
-- **[EXT2 conformance laboratory](tests/README.md)** lists the tests, operating-system evidence and open discrepancies.
+- **[EXT2 conformance laboratory](tests/README.md)** lists the tests, operating-system evidence and scope of verification.
 
 ## 2. On-disk architecture and invariants
 
@@ -32,9 +32,15 @@ The production target builds one freestanding C++20 implementation of `EXT2.so`.
 
 The provider implements core operations, file and directory handles, POSIX metadata, hard and symbolic links, special inodes, extended attributes, ACLs, format profiles, volume maintenance, physical allocation queries and relocation. Format variant 2 keeps the existing 4 KiB Linux revision 1 default. Variant 0 selects 1 KiB revision 0. The [layout and mount options](include/ext2_format.h) select other native geometries, features and Linux policies. Common V2 defines how the host calls the provider. All EXT2 format decisions are local. The driver exposes no snapshots, alternate data streams, extents-based storage or journal.
 
+### Native Linux controls
+
+The [EXT2 metadata extension](include/ext2_native.h) preserves the standard metadata prefix. Use `ifs_ext2_native_v2(api)` to discover the extra operations. A host can enumerate extended attributes, read and set Linux inode flags, generations and allocation goals, and query Linux `statfs` counts. The getter returns null on an older provider. The shared Common V2 header and export are unchanged.
+
+[Mount policies](include/ext2_format.h) select Orlov or `oldalloc`, `bsddf` or `minixdf`, reservation windows, reserved identities and the user attribute and ACL namespaces. The [control guide](docs/EXT2-TECHNICAL-REFERENCE.md#43-reading-a-qualification-result) covers discovery, record sizes, units and lifetimes. EXT2 owns the allocation algorithm and disk encoding.
+
 ## 4. Integrity, mutation, allocation and recovery
 
-Writable hosts must have exclusive access and durable flushes. The provider checks ownership before its first normal mutation. A rename, unlink or file write stages its complete change before issuing writes. Reported I/O errors trigger restoration of the original blocks. When restoration fails the session rejects further I/O. An abrupt stop can still require native checking. EXT2 has no journal.
+Writable hosts must have exclusive access and durable flushes. The provider checks ownership before publishing a writable mount. On a clean volume it advances the mount count, updates the time and keeps the valid bit clear through sync and writes. Successful unmount restores the saved state. An ambiguous disk can be inspected without changing the superblock. A rename, unlink or file write stages its complete change before issuing writes. Reported I/O errors trigger restoration of the original blocks. When restoration fails the session rejects further I/O. An abrupt stop can still require native checking. EXT2 has no journal.
 
 An explicit repair can restore unambiguous ownership, link counts, allocation maps, directory parent references and summaries. It can reconnect intact files and directory trees under `/lost+found`. A selected backup superblock can be inspected read-only. Restoring the primary requires a separate request. Duplicate block owners stop repair. Resizing supports traditional, reserved descriptor and META_BG layouts and protects live files in the tail of a shrinking volume.
 
@@ -49,7 +55,7 @@ make
 bash standalone/build.sh --profile aggressive --output build/native/EXT2.so
 ```
 
-The default output is `build/EXT2.so`. The [ABI header](include/infiltratr/filesystem_module_v2.h) is included. Neither build fetches code or requires another project, a system SDK, libc headers, C++ library headers or an external filesystem library. Each build checks for zero undefined dynamic symbols, zero shared library requirements and a single Common V2 entry point.
+The default output is `build/EXT2.so`. The [ABI header](include/infiltratr/filesystem_module_v2.h) is included. Neither build fetches code or requires another project, a system SDK, libc headers, C++ library headers or an external filesystem library. Each build checks for zero undefined dynamic symbols, zero shared library requirements and a single Common V2 entry point. The package job also copies only the provider manifest inputs and two build scripts into a fresh directory, builds with networking disabled and compares the result byte for byte with the portable package.
 
 `make install DESTDIR="$PWD/stage"` stages the module and manual. The Debian package installs `/System/Filesystems/EXT2.so` and `/System/Resources/Documentation/Filesystem-EXT2.pdf`. Its source-first installer accepts `--source DIRECTORY` for an offline build from a matching checkout or archive. Both packaging paths use the checked-in PDF. Regenerating it with `python3 tools/render_reference.py` is a maintainer step that uses ReportLab 4.4.10.
 
@@ -57,7 +63,9 @@ The default output is `build/EXT2.so`. The [ABI header](include/infiltratr/files
 
 Run `make reference` to verify all three manifests. Run `make test` for the complete registered suite. Run `make early` and `make handbook` for the 1993 structure and printed examples, `make exchange` and `make wide-defaults` for independent media checks, and `make linux` for the original Linux driver in a virtual machine. The [test guide](tests/README.md) describes tool and cache requirements. The [branch workflow](https://github.com/Infiltrator-Projects/Filesystem-EXT2/actions/workflows/ext2-cxx20.yml?query=branch%3Arewrite%2Fext2-linux-reference) runs package, firmware and sanitiser checks independently.
 
-**Native parity is incomplete.** The strict suite exposes a writable mount-state discrepancy and missing bindings for extended attribute enumeration, inode generation and allocation reservation controls. Independent e2fsck checks also reject the default 8 to 64 KiB group geometries. The explicit 8192-block group profiles pass. The production module, ABI and version have not been changed by this test and documentation work.
+The [baseline run](https://github.com/Infiltrator-Projects/Filesystem-EXT2/actions/runs/52709856806) exposed five gaps. The [first corrective run](https://github.com/Infiltrator-Projects/Filesystem-EXT2/actions/runs/52721178954) passed all eight jobs. Both EXT2 revisions now track writable mounts. Attribute enumeration, generation and reservation controls have live bindings. The formatter limits groups to 65,528 blocks for wide images. Both `make test` and `make check` run all registered cases.
+
+The Linux 2.6.32-5-amd64 guest exchanges ten volumes in two boots. Its 4 KiB page size limits native mounts to 1, 2 and 4 KiB. The 8–64 KiB cases use e2fsprogs. The 1993 check uses the archived i386 layout. The host supplies VFS services such as credentials, process access checks, virtual memory and quota enforcement. The test record distinguishes those duties from the on-disk EXT2 implementation. The release number remains 1.0.34 pending a separate release.
 
 ## 7. Source and engineering records
 

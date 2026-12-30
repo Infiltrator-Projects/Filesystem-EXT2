@@ -17,6 +17,21 @@ assert len(chapters) == 46
 pdf = (root / 'docs/EXT2.pdf').read_bytes()
 assert pdf.startswith(b'%PDF-') and pdf == (root / 'preview/Filesystem-EXT2.pdf').read_bytes()
 runner, module = [Path(p).resolve() for p in sys.argv[1:]]
+cases = [row.split()[0] for row in sp.check_output([runner, '--list'], text=True).splitlines()]
+assert len(cases) == len(set(cases)) == 33
+assert f'all {len(cases)} registered cases' in chapters[41]
+assert f'All {len(cases)} registered cases' in (root/'tests/README.md').read_text()
+for row in re.findall(r'(?m)^\| ([A-Z][0-9]{2}[^|]*) \|', chapters[42]):
+    if ' to ' in row:
+        first, last = row.split(' to ')
+        assert first[0] == last[0]
+        ids = [f'{first[0]}{n:02d}' for n in range(int(first[1:]),int(last[1:])+1)]
+    else:
+        ids = row.split(', ')
+    for ident in ids:
+        if ident != 'E01':
+            cases.remove(ident)
+assert not cases, cases
 with tempfile.TemporaryDirectory() as d:
     work = Path(d)
     disk = work / 'example.img'
