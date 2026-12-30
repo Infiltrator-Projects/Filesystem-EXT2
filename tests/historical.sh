@@ -12,7 +12,7 @@ mkdir -p ram/{proc,sys,dev,mnt,tmp,mods}
 base=https://archive.debian.org/debian
 curl -fsSL --retry 3 "$base/dists/squeeze/main/binary-amd64/Packages.gz" -o index.gz
 gzip -dc index.gz > Packages
-for name in linux-image-2.6.32-5-amd64 busybox-static e2fsprogs libc6 libcomerr2 libblkid1 libuuid1 libss2; do
+for name in linux-image-2.6.32-5-amd64 busybox-static module-init-tools e2fsprogs libc6 libcomerr2 libblkid1 libuuid1 libss2; do
     entry=$(awk -v name="$name" 'BEGIN{RS=""; FS="\n"} $1=="Package: "name {print;exit}' Packages)
     file=$(awk '/^Filename:/{print $2}' <<<"$entry")
     digest=$(awk '/^SHA256:/{print $2}' <<<"$entry")
@@ -26,7 +26,7 @@ cp guest/bin/busybox ram/
 cp -a guest/lib ram/
 if [[ -d guest/lib64 ]]; then cp -a guest/lib64 ram/; fi
 mkdir -p ram/sbin
-cp guest/sbin/{mke2fs,e2fsck} ram/sbin/
+cp -L guest/sbin/{mke2fs,e2fsck,insmod} ram/sbin/
 for name in virtio virtio_ring virtio_pci virtio_blk mbcache ext2; do
     module=$(find guest/lib/modules -name "$name.ko" -print -quit)
     if [[ -n $module ]]; then cp "$module" ram/mods; fi
@@ -40,7 +40,7 @@ $b mount -t proc proc /proc
 $b mount -t sysfs sysfs /sys
 $b uname -a
 for mod in virtio virtio_ring virtio_pci virtio_blk mbcache ext2; do
-    if [ -f /mods/$mod.ko ]; then $b insmod /mods/$mod.ko; fi
+    if [ -f /mods/$mod.ko ]; then /sbin/insmod /mods/$mod.ko; fi
 done
 $b sleep 1
 for disk in vda vdb; do
@@ -68,7 +68,7 @@ for disk in vda vdb; do
     $b umount /mnt
 done
 echo HISTORICAL_EXT2_PASS
-$b poweroff -f
+echo b > /proc/sysrq-trigger
 GUEST
 chmod +x ram/init
 (cd ram && find . -print0 | cpio --null --quiet -o -H newc --owner=0:0 | gzip -1) > initrd
