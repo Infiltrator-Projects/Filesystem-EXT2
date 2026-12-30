@@ -158,6 +158,17 @@ class Audit {
         EXT_TRY(group.load(tx,g));
         Page *bm,*im;
         EXT_TRY(tx.page(group.map,bm)); EXT_TRY(tx.page(group.imap,im));
+        // The unused tail of each on-disk allocation bitmap is reserved.
+        auto padding=[&](Page *map,U32 from) {
+            for (U32 i=from;i<v.bs*8;++i) if (!bit(map->bytes(),i)) {
+                if (!repairing) return corrupt;
+                assignBit(map->bytes(),i);
+                map->kind=Kind::bitmap;
+            }
+            return ok;
+        };
+        EXT_TRY(padding(bm,group.count));
+        EXT_TRY(padding(im,v.ipg));
         U32 free=0,unused=0;
         for (U32 i=0;i<group.count;++i) {
             U32 n=group.base+i;

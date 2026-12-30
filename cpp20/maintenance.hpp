@@ -67,10 +67,11 @@ inline int space(Volume &v,U64 pos,IfsFsAllocationRangeV2 *dst,U32 cap,U32 *out)
     return count ? ok : done;
 }
 inline int trim(Volume &v,U64 pos,U64 length) {
+    if (!length) return invalid;
     if (!v.host.discard) return unsupported;
     if (pos>v.host.volume_bytes || length>v.host.volume_bytes-pos) return invalid;
     EXT_TRY(preflight(v));
-    const U64 end=pos+length, align=v.host.physical_sector_bytes;
+    const U64 end=pos+length, align=v.host.physical_sector_bytes>v.bs ? v.host.physical_sector_bytes : v.bs;
     while (pos<end) {
         IfsFsAllocationRangeV2 page[16];
         U32 count=0;
@@ -88,7 +89,7 @@ inline int trim(Volume &v,U64 pos,U64 length) {
 
 struct Move {
     Move *next;
-    U32 inode,base,blocks;
+    U32 inode,base,blocks,gap;
     U64 size;
     Byte digest[32];
 };
@@ -96,6 +97,7 @@ struct Plan {
     uintptr_t id;
     Move *first;
     bool executed;
+    U32 freeBlocks;
 };
 inline void releasePlan(Volume &v) {
     if (!v.plan) return;
@@ -152,7 +154,7 @@ inline int consecutive(Mutation &tx,U32 &cursor,Move &m) {
         while (cursor-g.base<g.count) {
             run=bit(bm->bytes(),cursor-g.base) ? 0 : run+1;
             ++cursor;
-            if (run==m.blocks) { m.base=cursor-run; return ok; }
+            if (run==m.blocks+m.gap) { m.base=cursor-run; return ok; }
         }
     }
     return full;
@@ -161,7 +163,7 @@ inline int buildPlan(Volume &v,U32 policy) {
     EXT_TRY(Audit(v,false,false).run());
     Mutation tx(v);
     U32 cursor=v.first;
-    U64 available=u32(v.super+12),reserve=U64(v.blocks)*policy/100;
+    U64 available=u32(v.super+12);
     for (U32 i=0;i<v.groups;++i) {
         Group g;
         EXT_TRY(g.load(tx,i));
@@ -172,17 +174,15 @@ inline int buildPlan(Volume &v,U32 policy) {
             if (ino<v.firstInode || !bit(im->bytes(),j)) continue;
             Inode n;
             EXT_TRY(n.load(tx,ino));
-            if (n.type!=file || (n.flags()&protectedFlags) || n.size()<=v.bs) continue;
+            if (n.type!=file || (n.flags()&protectedFlags) || !n.size()) continue;
             Move m{};
             bool fragmented=false;
             EXT_TRY(fingerprint(tx,n,m,false,fragmented));
-            if (!fragmented || m.blocks+reserve>available) continue;
-            U32 next=cursor;
-            int rc=consecutive(tx,next,m);
-            if (rc==full) continue;
-            if (rc) return rc;
-            cursor=next;
-            available-=m.blocks;
+            if (!m.blocks) continue;
+            m.gap=policy ? ceilDiv(m.blocks,10) : 0;
+            if (U64(m.blocks)+m.gap>available) return full;
+            EXT_TRY(consecutive(tx,cursor,m));
+            available-=m.blocks+m.gap;
             m.inode=ino;
             void *p=v.allocate(sizeof(Move));
             if (!p) return oom;
@@ -194,7 +194,7 @@ inline int buildPlan(Volume &v,U32 policy) {
 }
 inline int relocate(Volume &v,U64 *out) {
     if (v.readonly()) return denied;
-    if (v.plan->executed) return invalid;
+    if (v.plan->executed) return busy;
     Mutation tx(v);
     U64 bytes=0;
     for (Move *m=v.plan->first;m;m=m->next) {
@@ -222,6 +222,7 @@ inline int relocate(Volume &v,U64 *out) {
 }
 inline int verifyMoves(Volume &v) {
     if (!v.plan->executed) return invalid;
+    if (v.plan->freeBlocks!=u32(v.super+12)) return corrupt;
     EXT_TRY(Audit(v,false,false).run());
     for (Move *m=v.plan->first;m;m=m->next) {
         Mutation tx(v);
@@ -229,6 +230,14 @@ inline int verifyMoves(Volume &v) {
         bool fragmented=false;
         EXT_TRY(n.load(tx,m->inode));
         EXT_TRY(fingerprint(tx,n,*m,true,fragmented));
+        if (fragmented) return corrupt;
+        if (m->gap) {
+            IfsFsAllocationRangeV2 r;
+            U32 count=0;
+            EXT_TRY(space(v,v.offset(m->base+m->blocks),&r,1,&count));
+            if (count!=1 || r.state!=IFS_FS_SPACE_FREE || r.length<v.offset(m->gap))
+                return corrupt;
+        }
     }
     return ok;
 }

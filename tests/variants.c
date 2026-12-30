@@ -209,7 +209,18 @@ static void variant(const char *path,unsigned rev,unsigned block,unsigned inode,
     OK(meta->hardlink(v,"/target","/other/alias"));
     OK(meta->symlink(v,"/soft","target"));
     OK(handles->close(v,f));
-    if(rev) permissions();
+    if(rev) {
+        permissions();
+        OK(vol->set_label(v,"AFTER"));
+        char label[17];
+        OK(vol->label(v,label,sizeof(label),&count));
+        REQUIRE(count==5 && !strcmp(label,"AFTER"));
+        for(uint64_t g=1;g*block*8*block<media.bytes;++g) {
+            if(sparse_super && g==2) continue;
+            off_t at=(off_t)((g*block*8+(block==1024))*block+120);
+            REQUIRE(pread(media.fd,label,5,at)==5 && !memcmp(label,"AFTER",5));
+        }
+    }
     OK(core->remove(v,"/target"));
     OK(core->rename(v,"/other/alias","/target"));
     read_back("/soft",0,"data",4);

@@ -25,6 +25,16 @@ static int setLabel(void *id,const char *s) {
         if (!tx.v.revision) return unsupported;
         memset(tx.sb+120,0,16);
         memcpy(tx.sb+120,s,strlen(s));
+        // Match the label on every native copy. In sparse groups the
+        // first block may instead be a live bitmap.
+        for (U32 g=1;g<tx.v.groups;++g) if (tx.v.hasSuper(g)) {
+            Page *copy;
+            EXT_TRY(tx.page(tx.v.start(g),copy));
+            Byte *sb=copy->bytes();
+            if (u16(sb+56)!=0xef53 || memcmp(sb+104,tx.sb+104,16)) return corrupt;
+            memcpy(sb+120,tx.sb+120,16);
+            copy->kind=Kind::summary;
+        }
         return ok;
     });
 }
@@ -66,12 +76,12 @@ static int mapFile(void *id,const char *path,U64 first,IfsFsExtentV2 *out,U32 ca
 static int plan(void *id,const char *path,U32 policy,void **out) {
     if (!out) return invalid;
     *out=nullptr;
-    if (!path || strcmp(path,"/") || policy>100) return unsupported;
+    if (!path || strcmp(path,"/") || (policy && policy!=10)) return unsupported;
     return session(id,[&](Volume &v){
         if (v.plan || v.handles) return busy;
         void *mem=v.allocate(sizeof(Plan));
         if (!mem) return oom;
-        v.plan=new(mem) Plan{token(),nullptr,false};
+        v.plan=new(mem) Plan{token(),nullptr,false,u32(v.super+12)};
         int rc=buildPlan(v,policy);
         if (rc) releasePlan(v);
         else *out=reinterpret_cast<void *>(v.plan->id);

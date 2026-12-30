@@ -54,5 +54,17 @@ jobs:
           ldd build/cmake/ext2-compare | grep -F "$LD_LIBRARY_PATH/EXT2.so"
           build/cmake/ext2-compare
           size .baseline/out/EXT2.so build/cmake/EXT2.so
+      - name: Verify installation staging and the CPU-native link profile
+        run: |
+          stage=$(mktemp -d)
+          make DESTDIR="$stage" install
+          cmp build/EXT2.so "$stage/System/Filesystems/EXT2.so"
+          cmp docs/EXT2.pdf "$stage/System/Resources/Documentation/Filesystem-EXT2.pdf"
+          cmake -S . -B build/native -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release \
+              -DFETCHCONTENT_SOURCE_DIR_INFILTRATR_COMMON="$PWD/build/cmake/_deps/infiltratr_common-src" \
+              "-DCMAKE_C_FLAGS_RELEASE=-O3 -march=native -mtune=native -flto -DNDEBUG" \
+              "-DCMAKE_CXX_FLAGS_RELEASE=-O3 -march=native -mtune=native -flto -DNDEBUG"
+          cmake --build build/native --target ext-ext2-driver --parallel 2
+          LD_LIBRARY_PATH="$PWD/build/native" build/cmake/ext2-compare
       - name: Hosted address, leak and undefined behaviour checks
         run: bash tests/sanitizers.sh build/cmake/_deps/infiltratr_common-src/include
