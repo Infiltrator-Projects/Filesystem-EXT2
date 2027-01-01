@@ -49,7 +49,7 @@ else
   revision=$(git -C "$root" rev-parse HEAD)
 fi
 [[ "$revision" =~ ^[0-9a-f]{40}$ ]] || { echo 'Invalid source revision' >&2; exit 1; }
-[[ "$(dpkg-deb -f "$package" Package)" == "infiltrator-${repo,,}" &&
+[[ "$(dpkg-deb -f "$package" Package)" == "${repo,,}" &&
    "$(dpkg-deb -f "$package" Architecture)" == amd64 &&
    "$(dpkg-deb -f "$package" X-Infiltrator-PGO)" == disabled &&
    "$(dpkg-deb -f "$package" X-Infiltrator-Native-Profile)" == "$profile" &&

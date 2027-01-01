@@ -17,7 +17,7 @@ PDF = Path(PDF)
 KIND = CONFIG["build_system"]
 REQUIRED_ABIS = [ABI, *CONFIG.get("required_abis", [])]
 SLUG = REPO.lower()
-PACKAGE = "infiltrator-" + SLUG
+PACKAGE = SLUG
 if (not re.fullmatch(r"Filesystem-[A-Za-z0-9]+", REPO) or
     not re.fullmatch(r"[A-Z0-9]+\.so", NAME) or
     not re.fullmatch(r"docs/[A-Za-z0-9]+\.pdf", PDF.as_posix()) or
