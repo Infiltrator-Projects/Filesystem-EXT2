@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the provider's nested-to-flat upgrade in an isolated dpkg root."""
+"""Exercise the provider's library and manual upgrade in an isolated dpkg root."""
 import os
 from pathlib import Path
 import subprocess
@@ -27,11 +27,13 @@ with tempfile.TemporaryDirectory(prefix="filesystem-flat-upgrade-") as temporary
     personal = system / "System/Resources/Documentation/Personal.pdf"
     personal.write_bytes(b"personal document")
     subprocess.run(["dpkg", "--force-not-root", "--log=/dev/null", "--root", system, "--unpack", package], check=True)
-    flat = Path("System/Resources/Documentation") / (fsbuild.REPO + ".pdf")
+    flat = Path("System/Resources/Manuals/Filesystems/ext2.pdf")
+    assert (system / "System/Libraries/Filesystems/ext2.so").is_file()
+    assert not (system / resource).exists()
     assert (system / flat).read_bytes().startswith(b"%PDF-")
     assert not (system / old.parent).exists()
     assert personal.read_bytes() == b"personal document"
     owner = subprocess.check_output(["dpkg-query", "--admindir", system / "var/lib/dpkg",
                                      "--search", "/" + str(flat)], text=True).strip()
     assert owner == fsbuild.PACKAGE + ": /" + str(flat), owner
-print(fsbuild.PACKAGE + ": flat manual ownership and old folder removal passed")
+print(fsbuild.PACKAGE + ": manual ownership and old folder removal passed")

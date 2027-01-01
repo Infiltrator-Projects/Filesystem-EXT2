@@ -63,11 +63,11 @@ jobs:
           for file in dist/*.deb "$RUNNER_TEMP"/native/*.deb; do
             dpkg-deb -x "$file" "$RUNNER_TEMP/stage"
             if [[ $file == dist/* ]]; then
-              cmp "$isolated/build/EXT2.so" "$RUNNER_TEMP/stage/System/Filesystems/EXT2.so"
+              cmp "$isolated/build/EXT2.so" "$RUNNER_TEMP/stage/System/Libraries/Filesystems/ext2.so"
             fi
-            cmp docs/EXT2.pdf "$RUNNER_TEMP/stage/System/Resources/Documentation/Filesystem-EXT2.pdf"
-            bash standalone/audit-elf.sh "$RUNNER_TEMP/stage/System/Filesystems/EXT2.so"
-            offline build/ext2-spec "$RUNNER_TEMP/stage/System/Filesystems/EXT2.so"
+            cmp docs/EXT2.pdf "$RUNNER_TEMP/stage/System/Resources/Manuals/Filesystems/ext2.pdf"
+            bash standalone/audit-elf.sh "$RUNNER_TEMP/stage/System/Libraries/Filesystems/ext2.so"
+            offline build/ext2-spec "$RUNNER_TEMP/stage/System/Libraries/Filesystems/ext2.so"
           done
   sanitizers:
     runs-on: ubuntu-24.04

@@ -19,8 +19,8 @@ assert fields["X-Infiltrator-Source-Revision"] == release.source_revision()
 with tempfile.TemporaryDirectory(prefix="filesystem-package-check-") as temporary:
     root = Path(temporary)
     subprocess.run(["dpkg-deb", "-x", str(args.package), str(root)], check=True)
-    module = root / "System/Filesystems" / build.NAME
-    manual = root / "System/Resources/Documentation" / (build.REPO + ".pdf")
+    module = root / "System/Libraries/Filesystems/ext2.so"
+    manual = root / "System/Resources/Manuals/Filesystems/ext2.pdf"
     expected = {module, manual}
     assert not any(p.is_dir() for p in manual.parent.iterdir())
     build.inspect(module)

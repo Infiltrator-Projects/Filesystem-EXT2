@@ -64,8 +64,8 @@ work=$(mktemp -d "$scratch/ext2.XXXXXXXX")
 export TMPDIR="$work" TMP="$work" TEMP="$work"
 trap 'rm -rf -- "$work"' EXIT
 dpkg-deb -x "$package" "$work"
-so="$work/System/Filesystems/$module"
-pdf="$work/System/Resources/Documentation/$repo.pdf"
+so="$work/System/Libraries/Filesystems/ext2.so"
+pdf="$work/System/Resources/Manuals/Filesystems/ext2.pdf"
 [[ -f "$so" && ! -L "$so" && -f "$pdf" && ! -L "$pdf" &&
    "$(head -c 5 "$pdf")" == '%PDF-' ]] || {
   echo 'Missing valid regular filesystem SO or PDF' >&2; exit 1;
@@ -87,7 +87,7 @@ bash "$root/standalone/audit-elf.sh" "$so"
    "$(dpkg-deb -f "$package" X-Infiltrator-PDF-SHA256)" == "$(sha256sum "$pdf" | cut -d' ' -f1)" ]] || {
   echo 'Package SO or manual checksum mismatch' >&2; exit 1;
 }
-expected=("System/Filesystems/$module" "System/Resources/Documentation/$repo.pdf")
+expected=("System/Libraries/Filesystems/ext2.so" "System/Resources/Manuals/Filesystems/ext2.pdf")
 mapfile -t actual < <(find "$work" \( -type f -o -type l \) -printf '%P\n' | LC_ALL=C sort)
 mapfile -t known < <(printf '%s\n' "${expected[@]}" | LC_ALL=C sort)
 [[ "${actual[*]}" == "${known[*]}" ]] || {

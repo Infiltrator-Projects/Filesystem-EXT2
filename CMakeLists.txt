@@ -32,8 +32,8 @@ else()
   add_custom_command(TARGET ext-ext2-driver POST_BUILD
     COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/standalone/audit-elf.sh" "$<TARGET_FILE:ext-ext2-driver>"
     VERBATIM)
-  install(TARGETS ext-ext2-driver LIBRARY DESTINATION /System/Filesystems)
-  install(FILES docs/EXT2.pdf DESTINATION /System/Resources/Documentation RENAME Filesystem-EXT2.pdf)
+  install(FILES "$<TARGET_FILE:ext-ext2-driver>" DESTINATION /System/Libraries/Filesystems RENAME "ext2.so")
+  install(FILES docs/EXT2.pdf DESTINATION /System/Resources/Manuals/Filesystems RENAME "ext2.pdf")
 endif()
 
 if(BUILD_TESTING)

@@ -44,7 +44,7 @@ def dependencies(module):
     return ""
 
 def inspect(module):
-    if module.name != NAME or not module.is_file() or module.is_symlink():
+    if module.name not in (NAME, "ext2.so") or not module.is_file() or module.is_symlink():
         raise RuntimeError("Missing correctly named filesystem SO")
     header = subprocess.check_output(["readelf", "-h", str(module)], text=True)
     if "DYN (Shared object file)" not in header or "Advanced Micro Devices X86-64" not in header:

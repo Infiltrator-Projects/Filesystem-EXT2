@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 REPO = fsbuild.REPO
 SLUG = fsbuild.SLUG
 PACKAGE = fsbuild.PACKAGE
-MODULE = fsbuild.NAME
+MODULE = "ext2.so"
 PDF = fsbuild.PDF
 VERSION = (ROOT / "VERSION").read_text().strip()
 if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", VERSION):
@@ -40,7 +40,7 @@ def source_revision():
 def build_deb(profile, dest):
     with tempfile.TemporaryDirectory(prefix=SLUG + "-package-") as tmp:
         root = Path(tmp) / "root"
-        module = root / "System/Filesystems" / MODULE
+        module = root / "System/Libraries/Filesystems" / MODULE
         module.parent.mkdir(parents=True)
         fsbuild.check_tools()
         flags = fsbuild.build(profile, module)
@@ -49,9 +49,9 @@ def build_deb(profile, dest):
             fsbuild.cleanup_test_artifacts(module)
         # The fixture test is an ephemeral QA executable, never a filesystem driver.
         # The fixture executable is removed by the standalone test harness.
-        info_dir = root / "System/Resources/Documentation"
+        info_dir = root / "System/Resources/Manuals/Filesystems"
         info_dir.mkdir(parents=True)
-        manual = info_dir / (REPO + ".pdf")
+        manual = info_dir / "ext2.pdf"
         manual.write_bytes((ROOT / PDF).read_bytes())
         digest = hashlib.sha256(module.read_bytes()).hexdigest()
         pdf_digest = hashlib.sha256(manual.read_bytes()).hexdigest()
@@ -78,12 +78,12 @@ def build_deb(profile, dest):
         if subprocess.check_output(["dpkg-deb", "-f", str(dest), "Depends"], text=True).strip():
             raise RuntimeError("Unexpected runtime dependencies in filesystem package")
         content = subprocess.check_output(["dpkg-deb", "--contents", str(dest)], text=True)
-        if f"./System/Filesystems/{MODULE}" not in content:
+        if f"./System/Libraries/Filesystems/{MODULE}" not in content:
             raise RuntimeError("Missing selected module in package")
         with tempfile.TemporaryDirectory(prefix="filesystem-payload-check-") as check:
             run(["dpkg-deb", "-x", dest, check])
             actual = {p.relative_to(check) for p in Path(check).rglob("*") if p.is_symlink() or not p.is_dir()}
-            expected = {Path(f"System/Filesystems/{MODULE}"), Path(f"System/Resources/Documentation/{REPO}.pdf")}
+            expected = {Path(f"System/Libraries/Filesystems/ext2.so"), Path(f"System/Resources/Manuals/Filesystems/ext2.pdf")}
             if actual != expected:
                 raise RuntimeError("Unexpected filesystem package payload: " + str(sorted(actual)))
     return dest
@@ -134,9 +134,9 @@ def install(rest):
         if os.geteuid() != 0:
             args.insert(0, "sudo")
         run(args)
-        installed = Path("/System/Filesystems") / MODULE
+        installed = Path("/System/Libraries/Filesystems") / MODULE
         fsbuild.inspect(installed)
-        manual = Path("/System/Resources/Documentation") / (REPO + ".pdf")
+        manual = Path("/System/Resources/Manuals/Filesystems/ext2.pdf")
         if not manual.is_file() or manual.read_bytes()[:5] != b"%PDF-":
             raise RuntimeError("Installed filesystem PDF missing")
         control = subprocess.check_output(["dpkg-query", "-s", PACKAGE], text=True)

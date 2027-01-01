@@ -28,8 +28,8 @@ jobs:
           stage="$(mktemp -d)"
           trap 'rm -rf "$stage"' EXIT
           make DESTDIR="$stage" install
-          expected="$(printf '%s\n' 'System/Filesystems/EXT2.so' 'System/Resources/Documentation/Filesystem-EXT2.pdf' | LC_ALL=C sort)"
+          expected="$(printf '%s\n' 'System/Libraries/Filesystems/ext2.so' 'System/Resources/Manuals/Filesystems/ext2.pdf' | LC_ALL=C sort)"
           actual="$(cd "$stage" && find . -type f -printf '%P\n' | LC_ALL=C sort)"
           test "$actual" = "$expected"
-          test "$(head -c 5 "$stage/System/Resources/Documentation/Filesystem-EXT2.pdf")" = '%PDF-'
+          test "$(head -c 5 "$stage/System/Resources/Manuals/Filesystems/ext2.pdf")" = '%PDF-'
     if: ${{ ((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository) }}

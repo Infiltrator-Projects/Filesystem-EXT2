@@ -72,9 +72,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/installed"
           dpkg-deb -x "$deb_file" "$RUNNER_TEMP/installed"
           test "$(find "$RUNNER_TEMP/installed" -type f | wc -l)" = 2
-          test -s "$RUNNER_TEMP/installed/System/Filesystems/$FS_SO"
-          test -s "$RUNNER_TEMP/installed/System/Resources/Documentation/$FS_REPO.pdf"
-          readelf -Ws "$RUNNER_TEMP/installed/System/Filesystems/$FS_SO" | grep -F "$FS_ABI"
+          test -s "$RUNNER_TEMP/installed/System/Libraries/Filesystems/ext2.so"
+          test -s "$RUNNER_TEMP/installed/System/Resources/Manuals/Filesystems/ext2.pdf"
+          readelf -Ws "$RUNNER_TEMP/installed/System/Libraries/Filesystems/ext2.so" | grep -F "$FS_ABI"
       - uses: actions/checkout@v4
         with:
           repository: Infiltrator-Projects/BOOT
@@ -92,9 +92,9 @@ jobs:
           set -euo pipefail
           mkdir "$RUNNER_TEMP/portable"
           dpkg-deb -x dist/*.deb "$RUNNER_TEMP/portable"
-          sha256sum "$RUNNER_TEMP/portable/System/Filesystems/EXT2.so"
+          sha256sum "$RUNNER_TEMP/portable/System/Libraries/Filesystems/ext2.so"
           for build in portable installed; do
-            bash tests/integration/consumer.sh "$RUNNER_TEMP/$build/System/Filesystems/EXT2.so"
+            bash tests/integration/consumer.sh "$RUNNER_TEMP/$build/System/Libraries/Filesystems/ext2.so"
           done
       - uses: actions/upload-artifact@v4
         with:
@@ -140,8 +140,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/extracted"
           dpkg-deb -x dist/*.deb "$RUNNER_TEMP/extracted"
           test "$(find "$RUNNER_TEMP/extracted" -type f | wc -l)" = 2
-          test -s "$RUNNER_TEMP/extracted/System/Filesystems/EXT2.so"
-          test -s "$RUNNER_TEMP/extracted/System/Resources/Documentation/Filesystem-EXT2.pdf"
+          test -s "$RUNNER_TEMP/extracted/System/Libraries/Filesystems/ext2.so"
+          test -s "$RUNNER_TEMP/extracted/System/Resources/Manuals/Filesystems/ext2.pdf"
           test "$(find "$RUNNER_TEMP/extracted" -name '*.ko' | wc -l)" = 0
       - name: Publish and verify new immutable EXT2 V2-only release
         env:

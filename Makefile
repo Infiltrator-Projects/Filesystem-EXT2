@@ -29,7 +29,7 @@ reference:
 	sha256sum --quiet --strict -c docs/RELEASE.sha256
 install: $(DRIVER)
 	@test "$$(head -c 5 docs/EXT2.pdf)" = '%PDF-'
-	install -Dm0644 "$(DRIVER)" "$(DESTDIR)/System/Filesystems/EXT2.so"
-	install -Dm0644 docs/EXT2.pdf "$(DESTDIR)/System/Resources/Documentation/Filesystem-EXT2.pdf"
+	install -Dm0644 "$(DRIVER)" "$(DESTDIR)/System/Libraries/Filesystems/ext2.so"
+	install -Dm0644 docs/EXT2.pdf "$(DESTDIR)/System/Resources/Manuals/Filesystems/ext2.pdf"
 clean:
 	rm -rf -- "$(OUT)"
