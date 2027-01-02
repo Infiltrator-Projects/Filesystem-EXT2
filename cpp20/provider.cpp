@@ -2,6 +2,7 @@
 #include "metadata.hpp"
 #include "../module/filesystem_partition_provider_v2.h"
 
+#include "filesystem_identity_v2.h"
 namespace ext2 {
 static int query(void *id,IfsFsVolumeInfoV2 *out) {
     return session(id,[&](Volume &v){return v.describe(out);});
@@ -149,8 +150,28 @@ static int partition(const IfsFsModuleApiV2 *api,U64 capacity,U32 sector,U64 end
     EXT_TRY(ifs_provider_plan_partition_v2(api,capacity,sector,end,s));
     return layout(g,s->bytes,standard);
 }
-static const IfsFsCoreOpsV2 core{{2,sizeof(core),IFS_FS_GROUP_CORE,0,IFS_FS_CORE_ALL},
-    probe,mount,unmount,stat,list,read,write,create,remove,rename,truncate};
+static int identify_format_v2(const IfsFsHostRuntimeV2 *h)
+{
+    uint8_t b[104];
+    int rc = ifs_id_read(h, 1024u, b, sizeof b);
+    if (rc) return rc;
+    if (ifs_id_le16(b+56) != 0xef53u) return IFS_FS_NOT_FOUND;
+    const uint32_t compat = ifs_id_le32(b+92);
+    const uint32_t incompat = ifs_id_le32(b+96), ro = ifs_id_le32(b+100);
+    /* Extents, 64-bit descriptors, flex groups, checksum seed and the
+     * other ext4-only features distinguish the shared ext superblock.
+     * NEEDS_RECOVERY is a state bit, never a format discriminator. */
+    const int modern = (incompat & 0x3f7c0u) || (ro & 0x1b778u) || (compat & 0x1e00u);
+    return !(compat & 4u) && !modern ? IFS_FS_OK : IFS_FS_NOT_FOUND;
+}
+
+static const IfsFsIdentityCoreV2 core{
+    {
+        {2,sizeof(core),IFS_FS_GROUP_CORE,0,IFS_FS_CORE_ALL},
+            probe,mount,unmount,stat,list,read,write,create,remove,rename,truncate
+    },
+    IFS_FS_IDENTITY_TAG_V2, identify_format_v2
+};
 static const IfsFsHandlesV2 handles{{2,sizeof(handles),IFS_FS_GROUP_HANDLES,0,IFS_FS_HANDLE_ALL},
     openFile,closeFile,readFile,writeFile,resizeFile,syncFile,openDir,nextDir,closeDir};
 static const IfsExt2NativeV2 meta{
@@ -169,7 +190,7 @@ static const IfsFsFormatProfileOpsV2 defaults{
 static const IfsFsGroupHeaderV2 *group(U32 id,U32 low,U32 high) {
     if (low>2 || high<2) return nullptr;
     switch (id) {
-        case IFS_FS_GROUP_CORE: return &core.header;
+        case IFS_FS_GROUP_CORE: return &core.base.header;
         case IFS_FS_GROUP_HANDLES: return &handles.header;
         case IFS_FS_GROUP_METADATA: return &meta.common.header;
         case IFS_FS_GROUP_VOLUME: return &vol.header;
